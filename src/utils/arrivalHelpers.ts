@@ -1,5 +1,8 @@
-import type { Arrival, ArrivalLine, Intake, StockBatch, Item } from '../types';
+import type { Arrival, ArrivalLine, Intake, StockBatch, Item, ServiceReceipt, Settings } from '../types';
 import { r2 } from './formatters';
+import { validateTrackingLine } from './tracking';
+import { intakeExchangeRate } from './currency';
+import { getLandedUnitCostForIntakeItem, r4 } from './landedCost';
 
 export interface IntakeArrivalDraftLine extends ArrivalLine {
   rem: number;
@@ -49,21 +52,35 @@ export const remainingIntakeCapacity = (
  * Builds initial draft lines for a purchase-linked Arrival Note.
  * - Preserves ALL lot/expiry split lines when editing an existing arrival.
  * - Aggregates capacity per unique itemId from intake.lines.
+ * - Converts foreign-currency purchase line costs into base currency using the intake's booking rate.
  */
 export const buildIntakeArrivalLines = (
   intake: Intake,
   arrivals: Arrival[],
-  editingArrival?: Arrival | null
+  editingArrival?: Arrival | null,
+  baseCurrency?: string,
+  allIntakes?: Intake[],
+  serviceReceipts?: ServiceReceipt[]
 ): IntakeArrivalDraftLine[] => {
   const uniqueItemIds: string[] = [];
   const itemDefaultCost: Record<string, number> = {};
+  const bookingRate = intakeExchangeRate(intake, baseCurrency);
 
   (intake.lines || []).forEach((l) => {
     if (!l.itemId) return;
     if (!uniqueItemIds.includes(l.itemId)) {
       uniqueItemIds.push(l.itemId);
     }
-    itemDefaultCost[l.itemId] = r2(l.cost || 0);
+    itemDefaultCost[l.itemId] =
+      serviceReceipts && serviceReceipts.length > 0
+        ? getLandedUnitCostForIntakeItem(
+            intake,
+            l.itemId,
+            allIntakes || [intake],
+            serviceReceipts,
+            baseCurrency
+          )
+        : r4((+l.cost || 0) * bookingRate);
   });
 
   if (editingArrival) {
@@ -77,7 +94,7 @@ export const buildIntakeArrivalLines = (
         itemId: al.itemId,
         rem: maxCap,
         qty: r2(+al.qty || 0),
-        cost: al.cost !== undefined ? r2(al.cost) : (itemDefaultCost[al.itemId] ?? 0),
+        cost: al.cost !== undefined ? r4(al.cost) : (itemDefaultCost[al.itemId] ?? 0),
         batchNo: al.batchNo || '',
         expiry: al.expiry || '',
       });
@@ -195,13 +212,22 @@ export const validateStockReductionOnEdit = (
     const newQty = newByBatch.get(key) || 0;
     const reduction = r2(oldEntry.qty - newQty);
     if (reduction > 0.005) {
-      const currentStock = stocks.find(
-        (s) =>
-          s.itemId === oldEntry.itemId &&
-          s.branchId === editingArrival.branchId &&
-          (s.batchNo || '').trim() === oldEntry.batchNo &&
-          (s.expiry || '') === oldEntry.expiry
-      );
+      const currentStock =
+        stocks.find(
+          (s) =>
+            s.arrivalId === editingArrival.id &&
+            s.itemId === oldEntry.itemId &&
+            s.branchId === editingArrival.branchId &&
+            (s.batchNo || '').trim() === oldEntry.batchNo &&
+            (s.expiry || '') === oldEntry.expiry
+        ) ||
+        stocks.find(
+          (s) =>
+            s.itemId === oldEntry.itemId &&
+            s.branchId === editingArrival.branchId &&
+            (s.batchNo || '').trim() === oldEntry.batchNo &&
+            (s.expiry || '') === oldEntry.expiry
+        );
       const avail = currentStock ? currentStock.qty : 0;
       if (reduction > avail + 0.0001) {
         const it = items.find((i) => i.id === oldEntry.itemId);
@@ -223,9 +249,10 @@ export const validateIntakeArrivalSave = (params: {
   editingArrival?: Arrival | null;
   stocks: StockBatch[];
   items: Item[];
+  settings?: Pick<Settings, 'lotExpiryMode' | 'trackBatchExpiry'> | null;
   t: (s: string) => string;
 }): ArrivalValidationResult => {
-  const { lines, intake, arrivals, editingArrival, stocks, items, t } = params;
+  const { lines, intake, arrivals, editingArrival, stocks, items, settings, t } = params;
   const valid = lines.filter((l) => r2(l.qty) > 0.005);
   if (!valid.length) {
     return { ok: false, message: t('Enter at least one arriving quantity') };
@@ -248,13 +275,69 @@ export const validateIntakeArrivalSave = (params: {
     }
   }
 
-  const normalizedValid: ArrivalLine[] = valid.map((l) => ({
-    itemId: l.itemId,
-    qty: r2(l.qty),
-    cost: r2(l.cost),
-    batchNo: (l.batchNo || '').trim(),
-    expiry: l.expiry || '',
-  }));
+  const normalizedValid: ArrivalLine[] = [];
+  for (const l of valid) {
+    const it = items.find((i) => i.id === l.itemId);
+    const trackCheck = validateTrackingLine(
+      settings,
+      it,
+      { batchNo: l.batchNo, expiry: l.expiry },
+      t
+    );
+    if (!trackCheck.ok) {
+      return { ok: false, message: trackCheck.message };
+    }
+    normalizedValid.push({
+      itemId: l.itemId,
+      qty: r2(l.qty),
+      cost: r4(l.cost),
+      batchNo: trackCheck.batchNo,
+      expiry: trackCheck.expiry,
+    });
+  }
+
+  const stockCheck = validateStockReductionOnEdit(editingArrival, normalizedValid, stocks, items);
+  if (!stockCheck.ok) {
+    return stockCheck;
+  }
+
+  return { ok: true, validLines: normalizedValid };
+};
+
+export const validateDirectArrivalSave = (params: {
+  lines: ArrivalLine[];
+  editingArrival?: Arrival | null;
+  stocks: StockBatch[];
+  items: Item[];
+  settings?: Pick<Settings, 'lotExpiryMode' | 'trackBatchExpiry'> | null;
+  t: (s: string) => string;
+}): ArrivalValidationResult => {
+  const { lines, editingArrival, stocks, items, settings, t } = params;
+  const valid = lines.filter((l) => l.itemId && r2(l.qty) > 0.005);
+  if (!valid.length) {
+    return { ok: false, message: t('Please select an item and enter quantity') };
+  }
+
+  const normalizedValid: ArrivalLine[] = [];
+  for (const l of valid) {
+    const it = items.find((i) => i.id === l.itemId);
+    const trackCheck = validateTrackingLine(
+      settings,
+      it,
+      { batchNo: l.batchNo, expiry: l.expiry },
+      t
+    );
+    if (!trackCheck.ok) {
+      return { ok: false, message: trackCheck.message };
+    }
+    normalizedValid.push({
+      itemId: l.itemId,
+      qty: r2(l.qty),
+      cost: r2(l.cost || it?.cost || 0),
+      batchNo: trackCheck.batchNo,
+      expiry: trackCheck.expiry,
+    });
+  }
 
   const stockCheck = validateStockReductionOnEdit(editingArrival, normalizedValid, stocks, items);
   if (!stockCheck.ok) {

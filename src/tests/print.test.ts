@@ -536,6 +536,55 @@ describe('Print Service and Document Generation', () => {
     const retExp = generateDocumentHtml('returnslip', ret, db).html;
     assert.ok(!retExp.includes('<th>Batch</th>') && !retExp.includes('BATCH-77'), 'Return slip expiry-only hides Batch');
   });
+
+  test('buying receipt print renders purchase currency, rate, native total, and base equivalent', () => {
+    const db = emptyData();
+    db.settings.currency = 'USD';
+    db.customers.push({
+      id: 'prov-eu',
+      name: 'Berlin Pharma GmbH',
+      phone: '',
+      address: '',
+      openingBalance: 0,
+      isProvider: true,
+      accountType: 'provider',
+      allowedMoneyMoves: 'making',
+    });
+    db.items.push({
+      id: 'i-med',
+      name: 'Amoxicillin 500mg',
+      barcode: '',
+      sku: 'AMX-500',
+      company: '',
+      group: '',
+      price: 20,
+      cost: 11,
+      reorder: 5,
+      batch: true,
+      note: '',
+    });
+    const intake = {
+      id: 'int-eu-1',
+      no: 'INT-BR1-1001',
+      date: '2026-11-25',
+      providerId: 'prov-eu',
+      branchId: 'b1',
+      currency: 'EUR',
+      exchangeRate: 1.1,
+      foreignTotal: 1000,
+      total: 1100,
+      lines: [{ itemId: 'i-med', qty: 10, cost: 100 }],
+      note: 'Air freight',
+    };
+    db.intakes.push(intake);
+
+    const printed = generateDocumentHtml('intake', intake, db);
+    assert.ok(printed.html.includes('Unit Cost (EUR)'), 'Header shows native currency');
+    assert.ok(printed.html.includes('1,000.00 EUR'), 'Shows native currency total and balance');
+    assert.ok(printed.html.includes('1 EUR = 1.1 USD'), 'Shows booking exchange rate');
+    assert.ok(printed.html.includes('1,100.00 USD'), 'Shows base currency equivalent');
+  });
 });
+
 
 

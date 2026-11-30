@@ -9,6 +9,8 @@ import {
   formatStockChoiceLabel,
   formatLineBatchExpirySuffix,
   trackingModeLabel,
+  validateTrackingLine,
+  validateTrackingLines,
 } from '../utils/tracking.ts';
 
 describe('Lot & Expiry Independent Tracking Helpers', () => {
@@ -207,5 +209,95 @@ describe('Lot & Expiry Independent Tracking Helpers', () => {
     assert.equal(trackingModeLabel('lot'), 'Lot / Batch only');
     assert.equal(trackingModeLabel('expiry'), 'Expiry Date only');
     assert.equal(trackingModeLabel('none'), 'None (Quantity only)');
+  });
+
+  test('validateTrackingLine enforces required fields for both, lot, expiry, none, and item overrides', () => {
+    const itemGlobal = { id: 'i1', name: 'Amoxicillin 500mg', trackingMode: 'global' as const };
+    const itemNone = { id: 'i2', name: 'Syringe', trackingMode: 'none' as const, batch: false };
+    const itemLotOnly = { id: 'i3', name: 'Gauze', trackingMode: 'lot' as const };
+
+    // Global = 'both': requires both lot & expiry
+    const bothMissingBoth = validateTrackingLine({ lotExpiryMode: 'both' }, itemGlobal, { batchNo: '  ', expiry: '' });
+    assert.equal(bothMissingBoth.ok, false);
+    if (!bothMissingBoth.ok) {
+      assert.equal(bothMissingBoth.missingLot, true);
+      assert.equal(bothMissingBoth.missingExpiry, true);
+      assert.match(bothMissingBoth.message, /Amoxicillin 500mg/);
+    }
+
+    const bothMissingExp = validateTrackingLine({ lotExpiryMode: 'both' }, itemGlobal, { batchNo: 'LOT-1', expiry: '' });
+    assert.equal(bothMissingExp.ok, false);
+    if (!bothMissingExp.ok) {
+      assert.equal(bothMissingExp.missingLot, false);
+      assert.equal(bothMissingExp.missingExpiry, true);
+    }
+
+    const bothMissingLot = validateTrackingLine({ lotExpiryMode: 'both' }, itemGlobal, { batchNo: '', expiry: '2027-05-01' });
+    assert.equal(bothMissingLot.ok, false);
+    if (!bothMissingLot.ok) {
+      assert.equal(bothMissingLot.missingLot, true);
+      assert.equal(bothMissingLot.missingExpiry, false);
+    }
+
+    const bothOk = validateTrackingLine({ lotExpiryMode: 'both' }, itemGlobal, { batchNo: ' LOT-1 ', expiry: '2027-05-01' });
+    assert.deepEqual(bothOk, { ok: true, batchNo: 'LOT-1', expiry: '2027-05-01' });
+
+    // Global = 'lot': requires lot only, strips expiry
+    assert.equal(validateTrackingLine({ lotExpiryMode: 'lot' }, itemGlobal, { batchNo: '', expiry: '2027-05-01' }).ok, false);
+    assert.deepEqual(
+      validateTrackingLine({ lotExpiryMode: 'lot' }, itemGlobal, { batchNo: 'LOT-9', expiry: '2027-05-01' }),
+      { ok: true, batchNo: 'LOT-9', expiry: '' }
+    );
+
+    // Global = 'expiry': requires expiry only, strips lot
+    assert.equal(validateTrackingLine({ lotExpiryMode: 'expiry' }, itemGlobal, { batchNo: 'LOT-9', expiry: '' }).ok, false);
+    assert.deepEqual(
+      validateTrackingLine({ lotExpiryMode: 'expiry' }, itemGlobal, { batchNo: 'LOT-9', expiry: '2028-01-01' }),
+      { ok: true, batchNo: '', expiry: '2028-01-01' }
+    );
+
+    // Global = 'none' or per-item override 'none': allows empty lot/expiry
+    assert.deepEqual(
+      validateTrackingLine({ lotExpiryMode: 'none' }, itemGlobal, { batchNo: '', expiry: '' }),
+      { ok: true, batchNo: '', expiry: '' }
+    );
+    assert.deepEqual(
+      validateTrackingLine({ lotExpiryMode: 'both' }, itemNone, { batchNo: '', expiry: '' }),
+      { ok: true, batchNo: '', expiry: '' }
+    );
+
+    // Per-item 'lot' override under global 'both': requires lot, ignores missing expiry
+    assert.deepEqual(
+      validateTrackingLine({ lotExpiryMode: 'both' }, itemLotOnly, { batchNo: 'LOT-G', expiry: '' }),
+      { ok: true, batchNo: 'LOT-G', expiry: '' }
+    );
+  });
+
+  test('validateTrackingLines skips zero-qty and unpicked rows, rejects active invalid rows', () => {
+    const items = [
+      { id: 'i1', name: 'Tracked Drug', trackingMode: 'global' as const },
+      { id: 'i2', name: 'Untracked Tool', trackingMode: 'none' as const, batch: false },
+    ];
+
+    // Zero-qty line on tracked item is skipped; active untracked item passes
+    assert.deepEqual(
+      validateTrackingLines({ lotExpiryMode: 'both' }, items, [
+        { itemId: 'i1', qty: 0, batchNo: '', expiry: '' },
+        { itemId: 'i2', qty: 5, batchNo: '', expiry: '' },
+      ]),
+      { ok: true }
+    );
+
+    // Active line with missing expiry fails with index and itemId
+    const fail = validateTrackingLines({ lotExpiryMode: 'both' }, items, [
+      { itemId: 'i2', qty: 2, batchNo: '', expiry: '' },
+      { itemId: 'i1', qty: 3, batchNo: 'LOT-5', expiry: '' },
+    ]);
+    assert.equal(fail.ok, false);
+    if (!fail.ok) {
+      assert.equal(fail.index, 1);
+      assert.equal(fail.itemId, 'i1');
+      assert.equal(fail.missingExpiry, true);
+    }
   });
 });

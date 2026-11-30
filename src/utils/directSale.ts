@@ -8,26 +8,49 @@ import type {
   StockBatch,
 } from '../types';
 import { r2, toIsoDate, uid } from './formatters';
+import { r4 } from './landedCost';
 import { resolveItemTracking } from './tracking';
 
 /**
- * Finds a stock batch matching item, branch, batchNo, and expiry.
- * When batchNo and expiry are empty, still matches unbatched rows cleanly.
+ * Finds a stock batch matching item, branch, batchNo, expiry, and optional cost-layer keys.
+ * Preserves layer isolation when multiple batches exist with different arrivalId/intakeId/cost.
  */
 const findMatchingBatch = (
   stocks: StockBatch[],
   itemId: string,
   branchId: string,
   batchNo: string | undefined,
-  expiry: string | undefined
-): StockBatch | undefined =>
-  stocks.find(
+  expiry: string | undefined,
+  meta?: { stockId?: string; arrivalId?: string; intakeId?: string; cost?: number }
+): StockBatch | undefined => {
+  if (meta?.stockId) {
+    const byId = stocks.find(
+      (s) => s.id === meta.stockId && s.itemId === itemId && s.branchId === branchId
+    );
+    if (byId) return byId;
+  }
+  if (meta?.arrivalId || meta?.intakeId || meta?.cost !== undefined) {
+    const exactLayer = stocks.find(
+      (s) =>
+        s.itemId === itemId &&
+        s.branchId === branchId &&
+        (s.batchNo || '') === (batchNo || '') &&
+        (s.expiry || '') === (expiry || '') &&
+        (!meta.arrivalId || (s.arrivalId || '') === meta.arrivalId) &&
+        (!meta.intakeId || (s.intakeId || '') === meta.intakeId) &&
+        (meta.cost === undefined || Math.abs(r4(s.cost) - r4(meta.cost)) < 0.0001)
+    );
+    if (exactLayer) return exactLayer;
+  }
+  return stocks.find(
     (s) =>
       s.itemId === itemId &&
       s.branchId === branchId &&
       (s.batchNo || '') === (batchNo || '') &&
-      (s.expiry || '') === (expiry || '')
+      (s.expiry || '') === (expiry || '') &&
+      !meta?.arrivalId
   );
+};
 
 /**
  * Restores any stock previously deducted for `invoiceId` (via linked deliveries)
@@ -47,18 +70,25 @@ export const buildVirtualStocksForInvoiceEdit = (
   existingDels.forEach((d) => {
     (d.lines || []).forEach((l) => {
       if (!l.itemId || r2(l.qty) <= 0) return;
-      const existing = findMatchingBatch(cloned, l.itemId, d.branchId, l.batchNo, l.expiry);
+      const existing = findMatchingBatch(cloned, l.itemId, d.branchId, l.batchNo, l.expiry, {
+        stockId: l.stockId,
+        arrivalId: l.arrivalId,
+        intakeId: l.intakeId,
+        cost: l.cost,
+      });
       if (existing) {
         existing.qty = r2((+existing.qty || 0) + r2(l.qty));
       } else {
         cloned.push({
-          id: `restored-${invoiceId}-${l.itemId}-${l.batchNo || ''}-${l.expiry || ''}`,
+          id: l.stockId || `restored-${invoiceId}-${l.itemId}-${l.arrivalId || ''}-${l.batchNo || ''}-${l.expiry || ''}`,
           itemId: l.itemId,
           branchId: d.branchId,
           batchNo: l.batchNo || '',
           expiry: l.expiry || '',
           qty: r2(l.qty),
-          cost: r2(l.cost || 0),
+          cost: r4(l.cost || 0),
+          ...(l.arrivalId ? { arrivalId: l.arrivalId } : {}),
+          ...(l.intakeId ? { intakeId: l.intakeId } : {}),
         });
       }
     });
@@ -83,7 +113,12 @@ export const getRestoredQtyByStockId = (
     .forEach((d) => {
       (d.lines || []).forEach((l) => {
         if (!l.itemId || r2(l.qty) <= 0) return;
-        const match = findMatchingBatch(virtualStocks, l.itemId, d.branchId, l.batchNo, l.expiry);
+        const match = findMatchingBatch(virtualStocks, l.itemId, d.branchId, l.batchNo, l.expiry, {
+          stockId: l.stockId,
+          arrivalId: l.arrivalId,
+          intakeId: l.intakeId,
+          cost: l.cost,
+        });
         if (match) {
           byStock[match.id] = r2((byStock[match.id] || 0) + r2(l.qty));
         }
@@ -149,7 +184,8 @@ export const resolveInitialStockIdForInvoiceLine = ({
       line.itemId,
       branchId,
       line.batchNo,
-      line.expiry
+      line.expiry,
+      { arrivalId: line.arrivalId, intakeId: line.intakeId, cost: line.cost }
     );
     if (byMeta) return byMeta.id;
   }
@@ -175,7 +211,7 @@ export type DirectSaleProcessResult =
  *  1. Restores any previously deducted stock for `inv.id` (clean edit support)
  *  2. For tracked items (mode !== 'none'), deducts from the explicitly chosen batch (`line.stockId` or batch/expiry metadata)
  *  3. For untracked items (mode === 'none'), auto-deducts across branch batches FEFO with zero extra fields required
- *  4. Maintains a synced internal `Delivery` record linked to `inv.id` so COGS, Item Movement Card, Valuation, and `deleteInvoice` remain 100% consistent.
+ *  4. Maintains a synced internal `Delivery` record linked to `inv.id` carrying stockId/arrivalId/intakeId so late shipping cost updates propagate cleanly.
  */
 export const processDirectSaleInvoiceStock = ({
   settings,
@@ -193,7 +229,6 @@ export const processDirectSaleInvoiceStock = ({
   deliveryNo: string;
 }): DirectSaleProcessResult => {
   const workingStocks = buildVirtualStocksForInvoiceEdit(stocks, deliveries, inv.id);
-  // Give restored synthetic IDs real UUIDs if they remain positive at the end
   const existingDels = (deliveries || []).filter((d) => d.invoiceId === inv.id);
   const remainingDeliveries = (deliveries || []).filter((d) => d.invoiceId !== inv.id);
 
@@ -208,7 +243,6 @@ export const processDirectSaleInvoiceStock = ({
     const track = resolveItemTracking(settings, itemObj);
 
     if (track.mode !== 'none') {
-      // Explicit batch selection required when Lot or Expiry is tracked
       let batch: StockBatch | undefined;
       if (line.stockId) {
         batch = workingStocks.find(
@@ -221,7 +255,8 @@ export const processDirectSaleInvoiceStock = ({
           line.itemId,
           inv.branchId,
           line.batchNo,
-          line.expiry
+          line.expiry,
+          { arrivalId: line.arrivalId, intakeId: line.intakeId, cost: line.cost }
         );
       }
       if (!batch) {
@@ -238,12 +273,17 @@ export const processDirectSaleInvoiceStock = ({
       }
 
       batch.qty = r2((+batch.qty || 0) - reqQty);
+      const effectiveStockId = batch.id.startsWith('restored-') ? undefined : batch.id;
+      const batchCost = r4(batch.cost ?? itemObj?.cost ?? 0);
       deliveryLines.push({
         itemId: line.itemId,
         qty: reqQty,
+        ...(effectiveStockId ? { stockId: effectiveStockId } : {}),
+        ...(batch.arrivalId ? { arrivalId: batch.arrivalId } : {}),
+        ...(batch.intakeId ? { intakeId: batch.intakeId } : {}),
         batchNo: batch.batchNo || '',
         expiry: batch.expiry || '',
-        cost: r2(batch.cost ?? itemObj?.cost ?? 0),
+        cost: batchCost,
       });
       normalizedLines.push({
         itemId: line.itemId,
@@ -251,14 +291,16 @@ export const processDirectSaleInvoiceStock = ({
         price: r2(line.price),
         discType: line.discType,
         discVal: r2(line.discVal),
-        stockId: batch.id.startsWith('restored-') ? undefined : batch.id,
+        ...(effectiveStockId ? { stockId: effectiveStockId } : {}),
+        ...(batch.arrivalId ? { arrivalId: batch.arrivalId } : {}),
+        ...(batch.intakeId ? { intakeId: batch.intakeId } : {}),
         batchNo: batch.batchNo || '',
         expiry: batch.expiry || '',
-        cost: r2(batch.cost ?? itemObj?.cost ?? 0),
+        cost: batchCost,
       });
     } else {
-      // Lot & Expiry Disabled: auto-deduct FEFO with zero extra fields required on invoice
       let left = reqQty;
+      let totalLineCost = 0;
       const pool = workingStocks
         .filter((s) => s.itemId === line.itemId && s.branchId === inv.branchId && s.qty > 0.0049)
         .slice()
@@ -271,12 +313,18 @@ export const processDirectSaleInvoiceStock = ({
         const take = r2(Math.min(s.qty, left));
         s.qty = r2(s.qty - take);
         left = r2(left - take);
+        const sCost = r4(s.cost ?? itemObj?.cost ?? 0);
+        totalLineCost += take * sCost;
+        const effectiveStockId = s.id.startsWith('restored-') ? undefined : s.id;
         deliveryLines.push({
           itemId: line.itemId,
           qty: take,
+          ...(effectiveStockId ? { stockId: effectiveStockId } : {}),
+          ...(s.arrivalId ? { arrivalId: s.arrivalId } : {}),
+          ...(s.intakeId ? { intakeId: s.intakeId } : {}),
           batchNo: s.batchNo || '',
           expiry: s.expiry || '',
-          cost: r2(s.cost ?? itemObj?.cost ?? 0),
+          cost: sCost,
         });
       }
 
@@ -298,6 +346,7 @@ export const processDirectSaleInvoiceStock = ({
         price: r2(line.price),
         discType: line.discType,
         discVal: r2(line.discVal),
+        cost: reqQty > 0 ? r4(totalLineCost / reqQty) : 0,
       });
     }
   }

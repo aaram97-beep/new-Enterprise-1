@@ -2,7 +2,15 @@ import React, { useState, useEffect } from 'react';
 import { useIMS } from '../../context/IMSContext';
 import { Modal } from '../common/Modal';
 import { r2, uid } from '../../utils/formatters';
-import type { Customer } from '../../types';
+import {
+  ACCOUNT_TYPE_OPTIONS,
+  MONEY_MOVE_OPTIONS,
+  deriveLegacyIsProvider,
+  normalizeCustomerAccount,
+  resolveAccountType,
+  resolveAllowedMoneyMoves,
+} from '../../utils/accountRoles';
+import type { AccountType, AllowedMoneyMoves, Customer } from '../../types';
 
 interface CustomerModalProps {
   isOpen: boolean;
@@ -16,17 +24,23 @@ export const CustomerModal: React.FC<CustomerModalProps> = ({
   customer,
 }) => {
   const { saveCustomer, toastMsg, t } = useIMS();
-  const [draft, setDraft] = useState<Customer>(customer);
+  const [draft, setDraft] = useState<Customer>(() => normalizeCustomerAccount(customer));
 
   useEffect(() => {
-    setDraft(customer);
+    setDraft(normalizeCustomerAccount(customer));
   }, [customer, isOpen]);
+
+  const currentAccountType = resolveAccountType(draft);
+  const currentMoneyMoves = resolveAllowedMoneyMoves(draft);
 
   const handleSave = () => {
     if (!draft.name || !draft.name.trim()) {
-      toastMsg('Account name is required', 'error');
+      toastMsg(t('Account name is required'), 'error');
       return;
     }
+
+    const accountType = resolveAccountType(draft);
+    const allowedMoneyMoves = resolveAllowedMoneyMoves(draft);
 
     const rec: Customer = {
       id: draft.id || uid(),
@@ -34,7 +48,9 @@ export const CustomerModal: React.FC<CustomerModalProps> = ({
       phone: (draft.phone || '').trim(),
       address: (draft.address || '').trim(),
       openingBalance: r2(draft.openingBalance),
-      isProvider: !!draft.isProvider,
+      isProvider: deriveLegacyIsProvider(accountType),
+      accountType,
+      allowedMoneyMoves,
       note: (draft.note || '').trim(),
     };
 
@@ -47,14 +63,15 @@ export const CustomerModal: React.FC<CustomerModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title={`${draft.id ? t('Edit') : t('+ New')} ${t('Account')}`}
-      maxWidth="max-w-md"
+      maxWidth="max-w-lg"
     >
       <div className="space-y-4 text-xs">
         <div>
-          <label className="block font-semibold text-slate-700 uppercase mb-1">
+          <label htmlFor="customer-name" className="block font-semibold text-slate-700 uppercase mb-1">
             {t('Name')} *
           </label>
           <input
+            id="customer-name"
             type="text"
             required
             value={draft.name}
@@ -65,10 +82,11 @@ export const CustomerModal: React.FC<CustomerModalProps> = ({
 
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="block font-semibold text-slate-700 uppercase mb-1">
+            <label htmlFor="customer-phone" className="block font-semibold text-slate-700 uppercase mb-1">
               {t('Phone')}
             </label>
             <input
+              id="customer-phone"
               type="text"
               value={draft.phone}
               onChange={(e) => setDraft((p) => ({ ...p, phone: e.target.value }))}
@@ -76,10 +94,11 @@ export const CustomerModal: React.FC<CustomerModalProps> = ({
             />
           </div>
           <div>
-            <label className="block font-semibold text-slate-700 uppercase mb-1">
+            <label htmlFor="customer-opening-balance" className="block font-semibold text-slate-700 uppercase mb-1">
               {t('Opening balance')}
             </label>
             <input
+              id="customer-opening-balance"
               type="number"
               step="0.01"
               value={draft.openingBalance || ''}
@@ -89,11 +108,65 @@ export const CustomerModal: React.FC<CustomerModalProps> = ({
           </div>
         </div>
 
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label
+              htmlFor="customer-account-type"
+              className="block font-semibold text-slate-700 uppercase mb-1"
+            >
+              {t('Account Type')}
+            </label>
+            <select
+              id="customer-account-type"
+              value={currentAccountType}
+              onChange={(e) => {
+                const nextType = e.target.value as AccountType;
+                setDraft((p) => ({
+                  ...p,
+                  accountType: nextType,
+                  isProvider: deriveLegacyIsProvider(nextType),
+                }));
+              }}
+              className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm bg-white cursor-pointer"
+            >
+              {ACCOUNT_TYPE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {t(opt.label)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label
+              htmlFor="customer-money-moves"
+              className="block font-semibold text-slate-700 uppercase mb-1"
+            >
+              {t('Money Moves Allowed')}
+            </label>
+            <select
+              id="customer-money-moves"
+              value={currentMoneyMoves}
+              onChange={(e) => {
+                const nextMoves = e.target.value as AllowedMoneyMoves;
+                setDraft((p) => ({ ...p, allowedMoneyMoves: nextMoves }));
+              }}
+              className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm bg-white cursor-pointer"
+            >
+              {MONEY_MOVE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {t(opt.label)}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
         <div>
-          <label className="block font-semibold text-slate-700 uppercase mb-1">
+          <label htmlFor="customer-address" className="block font-semibold text-slate-700 uppercase mb-1">
             {t('Address')}
           </label>
           <input
+            id="customer-address"
             type="text"
             value={draft.address}
             onChange={(e) => setDraft((p) => ({ ...p, address: e.target.value }))}
@@ -102,28 +175,17 @@ export const CustomerModal: React.FC<CustomerModalProps> = ({
         </div>
 
         <div>
-          <label className="block font-semibold text-slate-700 uppercase mb-1">
+          <label htmlFor="customer-note" className="block font-semibold text-slate-700 uppercase mb-1">
             {t('Note')}
           </label>
           <input
+            id="customer-note"
             type="text"
             value={draft.note || ''}
             onChange={(e) => setDraft((p) => ({ ...p, note: e.target.value }))}
             placeholder={t('Credit terms, tax ID, or customer remarks')}
             className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm bg-white"
           />
-        </div>
-
-        <div className="pt-1">
-          <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-700">
-            <input
-              type="checkbox"
-              checked={draft.isProvider}
-              onChange={(e) => setDraft((p) => ({ ...p, isProvider: e.target.checked }))}
-              className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 cursor-pointer"
-            />
-            <span>{t('This account is also a provider')}</span>
-          </label>
         </div>
 
         <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">

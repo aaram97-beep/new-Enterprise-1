@@ -12,6 +12,7 @@ export const ENTITY_KINDS = [
   'returnInvoices',
   'intakes',
   'arrivals',
+  'serviceReceipts',
   'payments',
   'checks',
   'transfers',

@@ -5,6 +5,7 @@ import { fmt, fmtDate, fmtDateTime, r2, diffDays, addDays, todayStr } from '../.
 import { custBalance, lineNet } from '../../utils/calculations';
 import { exportCSV } from '../../utils/exportImport';
 import { getGlobalTrackFlags } from '../../utils/tracking';
+import { computeItemCostProfitRows } from '../../utils/landedCost';
 import { Download } from 'lucide-react';
 
 export const ReportsView: React.FC = () => {
@@ -18,7 +19,7 @@ export const ReportsView: React.FC = () => {
   const { trackLot, trackExpiry } = getGlobalTrackFlags(db.settings);
   const today = todayStr();
   const [reportKind, setReportKind] = useState<
-    'aging' | 'valuation' | 'itemcard' | 'movement' | 'loss' | 'audit'
+    'aging' | 'valuation' | 'cost_profit' | 'itemcard' | 'movement' | 'loss' | 'audit'
   >('aging');
 
   // A/R Aging state
@@ -28,6 +29,10 @@ export const ReportsView: React.FC = () => {
 
   // Valuation state
   const [valBranch, setValBranch] = useState<string>('0');
+
+  // Item Cost & Profit state
+  const [cpBranch, setCpBranch] = useState<string>('0');
+  const [cpSearch, setCpSearch] = useState<string>('');
 
   // Item Card state
   const [cardItemId, setCardItemId] = useState<string>('');
@@ -289,9 +294,22 @@ export const ReportsView: React.FC = () => {
     code: i.barcode || i.sku || '',
   }));
 
+  // 2b. Item Cost & Profit rows
+  const costProfitRows = computeItemCostProfitRows(db, cpBranch).filter((r) => {
+    const q = cpSearch.trim().toLowerCase();
+    if (!q) return true;
+    return `${r.name} ${r.sku} ${r.company} ${r.group}`.toLowerCase().includes(q);
+  });
+  const cpTotals = {
+    stockValue: r2(costProfitRows.reduce((s, r) => s + r.stockCostValue, 0)),
+    potentialRevenue: r2(costProfitRows.reduce((s, r) => s + r.potentialRevenue, 0)),
+    potentialProfit: r2(costProfitRows.reduce((s, r) => s + r.potentialProfit, 0)),
+  };
+
   const allReportTabs = [
     { id: 'aging', label: 'A/R Aging' },
     { id: 'valuation', label: 'Stock Valuation' },
+    { id: 'cost_profit', label: 'Item Cost & Profit' },
     { id: 'itemcard', label: 'Item Card' },
     { id: 'movement', label: 'Item Velocity' },
     { id: 'loss', label: 'Loss Report' },
@@ -300,7 +318,15 @@ export const ReportsView: React.FC = () => {
 
   const reportTabs = allReportTabs.filter((tItem) => {
     if (tItem.id === 'aging' && !canSales) return false;
-    if ((tItem.id === 'valuation' || tItem.id === 'itemcard' || tItem.id === 'movement') && !canInv) return false;
+    if (
+      (tItem.id === 'valuation' ||
+        tItem.id === 'cost_profit' ||
+        tItem.id === 'itemcard' ||
+        tItem.id === 'movement') &&
+      !canInv
+    ) {
+      return false;
+    }
     if (tItem.id === 'loss' && !canDisposals && !canBarter) return false;
     return canViewReport(tItem.id);
   });
@@ -528,6 +554,178 @@ export const ReportsView: React.FC = () => {
               : db.settings.isBranchCompany
               ? t('*** (Managed by Main Branch)')
               : t('*** (Restricted)')}
+          </div>
+        </div>
+      )}
+
+      {/* Tab: Item Cost & Profit */}
+      {activeReport === 'cost_profit' && (
+        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4 md:p-6 space-y-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="font-bold text-base md:text-lg text-slate-900 flex-1">
+              {t('Item Cost & Profit')}
+            </h2>
+            <input
+              type="text"
+              value={cpSearch}
+              onChange={(e) => setCpSearch(e.target.value)}
+              placeholder={t('Search item / SKU')}
+              className="border border-slate-300 rounded-xl px-3 py-1.5 text-xs sm:text-sm w-44 bg-white"
+            />
+            <select
+              value={cpBranch}
+              onChange={(e) => setCpBranch(e.target.value)}
+              className="border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs sm:text-sm bg-white cursor-pointer"
+            >
+              <option value="0">{t('All branches')}</option>
+              {db.branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() =>
+                exportCSV(
+                  'item-cost-profit',
+                  costProfitRows.map((r) => ({
+                    sku: r.sku,
+                    item: r.name,
+                    onHandQty: r.onHandQty,
+                    layers: r.layerCount,
+                    avgLandedCost: canViewCost() ? r.weightedUnitCost : '***',
+                    sellPrice: r.sellingPrice,
+                    unitProfit: canViewCost() ? r.unitProfit : '***',
+                    marginPct: canViewCost() ? `${r.marginPct}%` : '***',
+                    stockCostValue: canViewCost() ? r.stockCostValue : '***',
+                    potentialProfit: canViewCost() ? r.potentialProfit : '***',
+                  }))
+                )
+              }
+              className="bg-emerald-600 hover:bg-emerald-700 text-white p-2 rounded-xl text-xs flex items-center justify-center cursor-pointer shadow-md shadow-emerald-500/20"
+            >
+              <Download className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="rounded-xl border border-slate-200 p-3 bg-slate-50/70">
+              <div className="text-[11px] uppercase tracking-wider font-semibold text-slate-500">
+                {t('Inventory Cost Value')}
+              </div>
+              <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                {canViewCost() && canViewCompanyWorth() ? fmt(cpTotals.stockValue) : '***'}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 p-3 bg-blue-50/50">
+              <div className="text-[11px] uppercase tracking-wider font-semibold text-blue-700">
+                {t('Potential Sales Value')}
+              </div>
+              <div className="text-lg font-bold text-blue-900 tabular-nums mt-0.5">
+                {canViewCompanyWorth() ? fmt(cpTotals.potentialRevenue) : '***'}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 p-3 bg-emerald-50/50">
+              <div className="text-[11px] uppercase tracking-wider font-semibold text-emerald-700">
+                {t('Potential Profit')}
+              </div>
+              <div className="text-lg font-bold text-emerald-700 tabular-nums mt-0.5">
+                {canViewCost() && canViewCompanyWorth() ? fmt(cpTotals.potentialProfit) : '***'}
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-sm">
+              <thead className="text-[11px] text-slate-500 uppercase bg-slate-50 border-b border-slate-200">
+                <tr>
+                  <th className="text-left px-3 py-2.5">{t('Item')}</th>
+                  <th className="text-center px-3 py-2.5">{t('On Hand')}</th>
+                  <th className="text-right px-3 py-2.5">{t('Avg Landed Cost')}</th>
+                  <th className="text-right px-3 py-2.5">{t('Sell Price')}</th>
+                  <th className="text-right px-3 py-2.5">{t('Unit Profit')}</th>
+                  <th className="text-center px-3 py-2.5">{t('Margin')}</th>
+                  <th className="text-right px-3 py-2.5">{t('Cost Value')}</th>
+                  <th className="text-right px-3 py-2.5">{t('Potential Profit')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {costProfitRows.map((r) => (
+                  <tr key={r.itemId} className="hover:bg-slate-50/70">
+                    <td className="px-3 py-2 font-medium text-slate-900">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span>{r.name}</span>
+                        {r.sku && (
+                          <span className="text-[11px] font-mono text-slate-400">{r.sku}</span>
+                        )}
+                        {r.layerCount > 1 && (
+                          <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 text-[10px] font-semibold">
+                            {r.layerCount} {t('layers')}
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2 text-center font-semibold text-slate-900 tabular-nums">
+                      {r.onHandQty}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono text-xs text-slate-700 tabular-nums">
+                      {maskCost(r.weightedUnitCost)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-semibold text-slate-900 tabular-nums">
+                      {fmt(r.sellingPrice)}
+                    </td>
+                    <td
+                      className={`px-3 py-2 text-right font-semibold tabular-nums ${
+                        canViewCost()
+                          ? r.unitProfit >= 0
+                            ? 'text-emerald-700'
+                            : 'text-rose-600'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      {maskCost(r.unitProfit)}
+                    </td>
+                    <td className="px-3 py-2 text-center text-xs tabular-nums">
+                      {canViewCost() ? (
+                        <span
+                          className={`px-2 py-0.5 rounded-full font-semibold ${
+                            r.marginPct >= 0
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-rose-50 text-rose-700'
+                          }`}
+                        >
+                          {r.marginPct}%
+                        </span>
+                      ) : (
+                        '***'
+                      )}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono text-xs text-slate-800 tabular-nums">
+                      {maskCost(r.stockCostValue)}
+                    </td>
+                    <td
+                      className={`px-3 py-2 text-right font-semibold tabular-nums ${
+                        canViewCost()
+                          ? r.potentialProfit >= 0
+                            ? 'text-emerald-700'
+                            : 'text-rose-600'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      {maskCost(r.potentialProfit)}
+                    </td>
+                  </tr>
+                ))}
+                {costProfitRows.length === 0 && (
+                  <tr>
+                    <td colSpan={8} className="p-8 text-center text-slate-400 text-sm">
+                      {t('No items.')}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
           </div>
         </div>
       )}

@@ -4,7 +4,11 @@ import { Modal } from '../common/Modal';
 import { AutoCompleteBox } from '../common/AutoCompleteBox';
 import { r2, fmt, todayStr, uid } from '../../utils/formatters';
 import { calcBarterSummary } from '../../utils/calculations';
-import { getLinesTrackingFlags, resolveItemTracking } from '../../utils/tracking';
+import {
+  getLinesTrackingFlags,
+  resolveItemTracking,
+  validateTrackingLines,
+} from '../../utils/tracking';
 import type { Barter, BarterGiveLine, BarterRecvLine } from '../../types';
 import { Plus, Trash2 } from 'lucide-react';
 
@@ -21,9 +25,11 @@ export const BarterModal: React.FC<BarterModalProps> = ({ isOpen, onClose, barte
   const [note, setNote] = useState<string>('');
   const [giveLines, setGiveLines] = useState<BarterGiveLine[]>([]);
   const [recvLines, setRecvLines] = useState<BarterRecvLine[]>([]);
+  const [submitted, setSubmitted] = useState<boolean>(false);
 
   useEffect(() => {
     if (isOpen) {
+      setSubmitted(false);
       setPartnerId(barter.partnerId || '');
       setDate(barter.date || todayStr());
       setNote(barter.note || '');
@@ -120,6 +126,14 @@ export const BarterModal: React.FC<BarterModalProps> = ({ isOpen, onClose, barte
       }
     }
 
+    // Validate required lot/expiry on received lines before deducting any stock
+    const recvTrackCheck = validateTrackingLines(db.settings, db.items, recv, t);
+    if (!recvTrackCheck.ok) {
+      setSubmitted(true);
+      toastMsg(recvTrackCheck.message, 'error');
+      return;
+    }
+
     // Deduct given lines via FEFO
     const finalGiveLines: BarterGiveLine[] = [];
     for (const l of give) {
@@ -149,8 +163,8 @@ export const BarterModal: React.FC<BarterModalProps> = ({ isOpen, onClose, barte
         qty: r2(l.qty),
         price: r2(l.price ?? l.cost ?? 0),
         cost: r2(l.cost),
-        batchNo: eff.trackLot ? l.batchNo || '' : '',
-        expiry: eff.trackExpiry ? l.expiry || '' : '',
+        batchNo: eff.trackLot ? (l.batchNo || '').trim() : '',
+        expiry: eff.trackExpiry ? (l.expiry || '').trim() : '',
       };
     });
 
@@ -172,8 +186,10 @@ export const BarterModal: React.FC<BarterModalProps> = ({ isOpen, onClose, barte
       loss: barterLoss,
     };
 
-    saveBarter(rec);
-    onClose();
+    const saveRes = saveBarter(rec);
+    if (!saveRes || saveRes.ok) {
+      onClose();
+    }
   };
 
   return (
@@ -318,8 +334,16 @@ export const BarterModal: React.FC<BarterModalProps> = ({ isOpen, onClose, barte
                     <th className="rounded-tl-xl text-left px-2.5 py-2">{t('Item')}</th>
                     <th className="text-center px-1.5 py-2 w-18">{t('Qty')}</th>
                     <th className="text-center px-1.5 py-2 w-24">{t('Price')}</th>
-                    {showRecvLotCol && <th className="text-left px-1.5 py-2 w-24">{t('Batch')}</th>}
-                    {showRecvExpiryCol && <th className="text-left px-1.5 py-2 w-32">{t('Expiry')}</th>}
+                    {showRecvLotCol && (
+                      <th className="text-left px-1.5 py-2 w-24">
+                        {t('Batch')} <span className="text-rose-500">*</span>
+                      </th>
+                    )}
+                    {showRecvExpiryCol && (
+                      <th className="text-left px-1.5 py-2 w-32">
+                        {t('Expiry')} <span className="text-rose-500">*</span>
+                      </th>
+                    )}
                     <th className="rounded-tr-xl w-7"></th>
                   </tr>
                 </thead>
@@ -329,6 +353,9 @@ export const BarterModal: React.FC<BarterModalProps> = ({ isOpen, onClose, barte
                     const rowTrack = l.itemId
                       ? resolveItemTracking(db.settings, it)
                       : { trackLot: showRecvLotCol, trackExpiry: showRecvExpiryCol };
+                    const isActiveRow = Boolean(l.itemId && r2(l.qty) > 0);
+                    const lotErr = submitted && isActiveRow && rowTrack.trackLot && !String(l.batchNo || '').trim();
+                    const expErr = submitted && isActiveRow && rowTrack.trackExpiry && !String(l.expiry || '').trim();
                     return (
                       <tr key={idx}>
                         <td className="px-2 py-1.5">
@@ -379,7 +406,9 @@ export const BarterModal: React.FC<BarterModalProps> = ({ isOpen, onClose, barte
                             {rowTrack.trackLot ? (
                               <input
                                 type="text"
-                                aria-label={t('Batch')}
+                                aria-label={`${t('Batch')} ${it?.name || idx + 1}`}
+                                aria-required={rowTrack.trackLot}
+                                aria-invalid={lotErr || undefined}
                                 value={l.batchNo || ''}
                                 onChange={(e) => {
                                   const val = e.target.value;
@@ -390,7 +419,11 @@ export const BarterModal: React.FC<BarterModalProps> = ({ isOpen, onClose, barte
                                   });
                                 }}
                                 placeholder="LOT"
-                                className="border border-slate-300 dark:border-slate-700 rounded-lg w-full min-w-[5rem] px-2 py-1.5 text-xs bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100"
+                                className={`border rounded-lg w-full min-w-[5rem] px-2 py-1.5 text-xs text-slate-800 dark:text-slate-100 ${
+                                  lotErr
+                                    ? 'border-rose-500 bg-rose-50/60 dark:bg-rose-950/30 dark:border-rose-500'
+                                    : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800'
+                                }`}
                               />
                             ) : (
                               <div className="text-center text-slate-400 text-xs py-1.5">—</div>
@@ -402,7 +435,9 @@ export const BarterModal: React.FC<BarterModalProps> = ({ isOpen, onClose, barte
                             {rowTrack.trackExpiry ? (
                               <input
                                 type="date"
-                                aria-label={t('Expiry')}
+                                aria-label={`${t('Expiry')} ${it?.name || idx + 1}`}
+                                aria-required={rowTrack.trackExpiry}
+                                aria-invalid={expErr || undefined}
                                 value={l.expiry || ''}
                                 onChange={(e) => {
                                   const val = e.target.value;
@@ -412,7 +447,11 @@ export const BarterModal: React.FC<BarterModalProps> = ({ isOpen, onClose, barte
                                     return up;
                                   });
                                 }}
-                                className="border border-slate-300 dark:border-slate-700 rounded-lg w-full min-w-[8rem] px-2 py-1.5 text-xs bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100"
+                                className={`border rounded-lg w-full min-w-[8rem] px-2 py-1.5 text-xs text-slate-800 dark:text-slate-100 ${
+                                  expErr
+                                    ? 'border-rose-500 bg-rose-50/60 dark:bg-rose-950/30 dark:border-rose-500'
+                                    : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800'
+                                }`}
                               />
                             ) : (
                               <div className="text-center text-slate-400 text-xs py-1.5">—</div>

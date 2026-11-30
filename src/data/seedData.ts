@@ -41,6 +41,7 @@ export function emptyData(): DatabaseSchema {
     returnSlips: [],
     returnInvoices: [],
     intakes: [],
+    serviceReceipts: [],
     arrivals: [],
     payments: [],
     checks: [],
@@ -57,7 +58,7 @@ export function emptyData(): DatabaseSchema {
     stocks: [],
     audit: [{ id: uid(), ts: Date.now(), user: 'Administrator', action: 'System initialized', details: 'Fresh database' }],
     counters: {
-      b1: { INV: 1000, DEL: 1000, RSL: 1000, RIN: 1000, INT: 1000, ARR: 1000, TRF: 1000, DSP: 1000, CHK: 1000, BRT: 1000, PAY: 1000, MTR: 1000, EXP: 1000 },
+      b1: { INV: 1000, DEL: 1000, RSL: 1000, RIN: 1000, INT: 1000, SRV: 1000, ARR: 1000, TRF: 1000, DSP: 1000, CHK: 1000, BRT: 1000, PAY: 1000, MTR: 1000, EXP: 1000 },
     },
   };
 }
@@ -174,6 +175,7 @@ export function seedData(): DatabaseSchema {
     returnSlips: [],
     returnInvoices: [],
     intakes: [],
+    serviceReceipts: [],
     arrivals: [],
     payments: [],
     checks: [],
@@ -658,7 +660,7 @@ export function seedData(): DatabaseSchema {
 
   ['b1', 'b2', 'b3'].forEach((bid) => {
     if (!db.counters[bid]) db.counters[bid] = {};
-    ['INV', 'DEL', 'RSL', 'RIN', 'INT', 'ARR', 'TRF', 'DSP', 'CHK', 'BRT', 'PAY', 'MTR', 'EXP'].forEach((k) => {
+    ['INV', 'DEL', 'RSL', 'RIN', 'INT', 'SRV', 'ARR', 'TRF', 'DSP', 'CHK', 'BRT', 'PAY', 'MTR', 'EXP'].forEach((k) => {
       if (!(k in db.counters[bid])) db.counters[bid][k] = 1000;
     });
   });

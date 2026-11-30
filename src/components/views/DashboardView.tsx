@@ -13,6 +13,11 @@ import {
 } from '../../utils/calculations';
 import { getGlobalTrackFlags } from '../../utils/tracking';
 import {
+  canReceivePayment,
+  formatAccountTypeLabel,
+  resolveAccountType,
+} from '../../utils/accountRoles';
+import {
   Receipt,
   TrendingUp,
   Package,
@@ -125,7 +130,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenPayment, onO
       return {
         id: c.id,
         name: c.name,
-        isProvider: !!c.isProvider,
+        accountType: resolveAccountType(c),
+        canReceive: canReceivePayment(c),
         phone: c.phone,
         lastPay,
         days: lastPay ? diffDays(today, lastPay) : null,
@@ -329,9 +335,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenPayment, onO
                   <div className="min-w-0">
                     <div className="font-semibold text-sm text-slate-900 flex items-center gap-1.5 flex-wrap">
                       <span>{r.name}</span>
-                      {r.isProvider && (
+                      {r.accountType !== 'customer' && (
                         <span className="text-[10px] bg-indigo-100 text-indigo-700 font-semibold px-2 py-0.5 rounded-full">
-                          {t('provider')}
+                          {t(formatAccountTypeLabel(r.accountType))}
                         </span>
                       )}
                     </div>
@@ -363,7 +369,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenPayment, onO
 
                 {(canPaybook || canLedger) && (
                   <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100 text-xs">
-                    {canPaybook && (
+                    {canPaybook && r.canReceive && (
                       <button
                         type="button"
                         onClick={() => onOpenPayment(r.rawCustomer)}
@@ -410,9 +416,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenPayment, onO
                   <tr key={r.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="px-4 py-2.5 font-medium text-slate-800">
                       {r.name}
-                      {r.isProvider && (
+                      {r.accountType !== 'customer' && (
                         <span className="text-[10px] bg-indigo-100 text-indigo-700 font-semibold px-2 py-0.5 rounded-full ml-1.5">
-                          {t('provider')}
+                          {t(formatAccountTypeLabel(r.accountType))}
                         </span>
                       )}
                     </td>
@@ -440,7 +446,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenPayment, onO
                     <td className="text-center py-2.5 font-bold text-rose-600">{fmt(r.balance)}</td>
                     {(canPaybook || canLedger) && (
                       <td className="px-4 py-2.5 text-right whitespace-nowrap text-xs space-x-2">
-                        {canPaybook && (
+                        {canPaybook && r.canReceive && (
                           <button
                             type="button"
                             onClick={() => onOpenPayment(r.rawCustomer)}

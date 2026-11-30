@@ -11,8 +11,22 @@ import {
   retInvTotal,
   intakeTotal,
   intakeBalance,
+  intakeForeignTotal,
+  serviceReceiptTotal,
+  serviceReceiptBalance,
+  supplierNativeBalances,
 } from '../../utils/calculations';
+import { serviceReceiptForeignTotal } from '../../utils/landedCost';
+import {
+  resolveBaseCurrency,
+  isForeignIntake,
+  intakeCurrency,
+  intakeExchangeRate,
+  fmtWithCurrency,
+  paymentRealizedFxDiff,
+} from '../../utils/currency';
 import { printStatement } from '../../utils/printService';
+import { formatAccountTypeLabel, resolveAccountType } from '../../utils/accountRoles';
 import { Printer } from 'lucide-react';
 
 interface LedgerViewProps {
@@ -27,13 +41,18 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ initialCustomerId }) => 
   );
 
   const customer = db.customers.find((c) => c.id === selectedCustomerId) || null;
+  const baseCurrency = resolveBaseCurrency(db);
 
-  const custAcRows = db.customers.map((c) => ({
-    id: c.id,
-    label: c.name,
-    sub: `${c.phone || ''}${c.isProvider ? '   provider' : ''}`.trim(),
-    code: c.phone || '',
-  }));
+  const custAcRows = db.customers.map((c) => {
+    const role = resolveAccountType(c);
+    const roleNote = role !== 'customer' ? `   ${t(formatAccountTypeLabel(role))}` : '';
+    return {
+      id: c.id,
+      label: c.name,
+      sub: `${c.phone || ''}${roleNote}`.trim(),
+      code: c.phone || '',
+    };
+  });
 
   // Build Chronological Ledger Rows
   const getLedgerRows = () => {
@@ -83,7 +102,23 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ initialCustomerId }) => 
             const inv = db.invoices.find((i) => i.id === a.docId);
             if (inv) return inv.no;
             const intk = db.intakes.find((i) => i.id === a.docId);
-            if (intk) return intk.no;
+            if (intk) {
+              if (isForeignIntake(intk, baseCurrency) && a.foreignAmount != null) {
+                const cur = intakeCurrency(intk, baseCurrency);
+                const rateStr = a.exchangeRate != null ? ` @ ${a.exchangeRate}` : '';
+                return `${intk.no} (${fmtWithCurrency(a.foreignAmount, cur)}${rateStr})`;
+              }
+              return intk.no;
+            }
+            const srv = (db.serviceReceipts || []).find((i) => i.id === a.docId);
+            if (srv) {
+              if (isForeignIntake(srv, baseCurrency) && a.foreignAmount != null) {
+                const cur = intakeCurrency(srv, baseCurrency);
+                const rateStr = a.exchangeRate != null ? ` @ ${a.exchangeRate}` : '';
+                return `${srv.no} (${fmtWithCurrency(a.foreignAmount, cur)}${rateStr})`;
+              }
+              return srv.no;
+            }
             return a.docId;
           })
           .filter(Boolean)
@@ -103,6 +138,25 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ initialCustomerId }) => 
             (+p.disc || 0) > 0 ? ' • incl. ' + fmt(p.disc) + ' settlement discount' : ''
           }`,
         });
+
+        if (isOut) {
+          const fxDiff = paymentRealizedFxDiff(db, p);
+          if (Math.abs(fxDiff) > 0.005) {
+            const isLoss = fxDiff > 0;
+            ev.push({
+              date: p.date,
+              type: isLoss ? 'fx loss' : 'fx gain',
+              cls: isLoss ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700',
+              no: p.no,
+              debit: isLoss ? 0 : r2(-fxDiff),
+              credit: isLoss ? fxDiff : 0,
+              pct: null,
+              details: isLoss
+                ? `${t('Realized FX Loss')} (${fmt(fxDiff)})`
+                : `${t('Realized FX Gain')} (${fmt(r2(-fxDiff))})`,
+            });
+          }
+        }
       });
 
     db.returnInvoices
@@ -124,9 +178,12 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ initialCustomerId }) => 
     db.intakes
       .filter((x) => x.providerId === customer.id)
       .forEach((x) => {
-        const total = intakeTotal(x);
+        const total = intakeTotal(x, baseCurrency);
         const pct =
           total > 0 ? Math.round((1000 * (total - intakeBalance(db, x))) / total) / 10 : 100;
+        const fxSuffix = isForeignIntake(x, baseCurrency)
+          ? ` • ${fmtWithCurrency(intakeForeignTotal(x), intakeCurrency(x, baseCurrency))} @ ${intakeExchangeRate(x, baseCurrency)}`
+          : '';
         ev.push({
           date: x.date,
           type: 'purchase',
@@ -135,7 +192,32 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ initialCustomerId }) => 
           debit: 0,
           credit: total,
           pct,
-          details: `${(x.lines || []).length} line(s)   ${x.note || 'buying receipt'}`,
+          details: `${(x.lines || []).length} line(s)${fxSuffix}   ${x.note || 'buying receipt'}`,
+        });
+      });
+
+    (db.serviceReceipts || [])
+      .filter((x) => x.providerId === customer.id)
+      .forEach((x) => {
+        const total = serviceReceiptTotal(x, baseCurrency);
+        const pct =
+          total > 0
+            ? Math.round((1000 * (total - serviceReceiptBalance(db, x))) / total) / 10
+            : 100;
+        const fxSuffix = isForeignIntake(x, baseCurrency)
+          ? ` • ${fmtWithCurrency(serviceReceiptForeignTotal(x), intakeCurrency(x, baseCurrency))} @ ${intakeExchangeRate(x, baseCurrency)}`
+          : '';
+        ev.push({
+          date: x.date,
+          type: 'service bill',
+          cls: 'bg-teal-100 text-teal-700',
+          no: x.no,
+          debit: 0,
+          credit: total,
+          pct,
+          details: `${(x.lines || []).map((l) => l.description || 'Fee').join(', ')}${fxSuffix}${
+            x.note ? `   ${x.note}` : ''
+          }`,
         });
       });
 
@@ -151,6 +233,9 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ initialCustomerId }) => 
 
   const rows = getLedgerRows();
   const currentBal = customer ? custBalance(db, customer) : 0;
+  const nativeForeignPayables = customer
+    ? supplierNativeBalances(db, customer.id).filter((b) => b.isForeign)
+    : [];
 
   return (
     <div className="space-y-4">
@@ -283,17 +368,34 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ initialCustomerId }) => 
               Includes opening balance {fmt(customer.openingBalance || 0)}   settlement discounts
               credited {fmt(custDiscountTotal(db, customer.id))}
             </div>
-            <div className="flex items-baseline gap-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                {t('TOTAL OWED:')}
-              </span>
-              <span
-                className={`text-2xl font-bold ${
-                  currentBal > 0.005 ? 'text-rose-600' : 'text-emerald-600'
-                }`}
-              >
-                {fmt(currentBal)}
-              </span>
+            <div className="flex flex-col items-end gap-1">
+              <div className="flex items-baseline gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  {t('TOTAL OWED:')}
+                </span>
+                <span
+                  className={`text-2xl font-bold ${
+                    currentBal > 0.005 ? 'text-rose-600' : 'text-emerald-600'
+                  }`}
+                >
+                  {fmt(currentBal)}
+                </span>
+              </div>
+              {nativeForeignPayables.length > 0 && (
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                  <span className="text-[11px] font-semibold text-blue-700">
+                    {t('Foreign payables')}:
+                  </span>
+                  {nativeForeignPayables.map((b) => (
+                    <span
+                      key={b.currency}
+                      className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-200 text-[11px] font-bold"
+                    >
+                      {fmtWithCurrency(b.foreignBalance, b.currency)}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </div>

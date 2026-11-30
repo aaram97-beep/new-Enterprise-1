@@ -6,8 +6,10 @@ import {
   paidOfInvoice,
   invBalance,
   intakeTotal,
+  intakeForeignTotal,
   effCheckStatus,
 } from '../../utils/calculations';
+import { intakeCurrency, intakeExchangeRate } from '../../utils/currency';
 import { exportCSV, exportJSON, parseFileForImport } from '../../utils/exportImport';
 import { getGlobalTrackFlags } from '../../utils/tracking';
 import { IMPORT_KINDS, IMPORT_FIELDS } from '../../data/constants';
@@ -208,7 +210,10 @@ export const DataView: React.FC<DataViewProps> = ({ onStartImport }) => {
                       no: p.no,
                       date: p.date,
                       provider: customerName(p.providerId),
-                      total: intakeTotal(p),
+                      currency: intakeCurrency(p, db.settings.currency),
+                      exchangeRate: intakeExchangeRate(p, db.settings.currency),
+                      foreignTotal: intakeForeignTotal(p),
+                      baseTotal: intakeTotal(p, db.settings.currency),
                     }))
                   )
                 }

@@ -99,9 +99,12 @@ export const DisposalModal: React.FC<DisposalModalProps> = ({
         stockId: l.stockId,
         itemId: s ? s.itemId : null,
         batchNo: s ? s.batchNo : '',
+        expiry: s ? s.expiry || '' : '',
         qty: r2(l.qty),
         cost: s ? s.cost : 0,
         reason: l.reason || 'Other',
+        ...(s?.arrivalId ? { arrivalId: s.arrivalId } : {}),
+        ...(s?.intakeId ? { intakeId: s.intakeId } : {}),
       };
     });
 

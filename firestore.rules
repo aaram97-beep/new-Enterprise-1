@@ -168,12 +168,13 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'INV', 'DEL', 'RSL', 'RIN', 'INT', 'ARR', 'TRF',
-          'DSP', 'CHK', 'BRT', 'PAY', 'MTR', 'EXP', 'createdAt', 'updatedAt'
+          'DSP', 'CHK', 'BRT', 'PAY', 'MTR', 'EXP', 'SRV', 'createdAt', 'updatedAt'
         ]) &&
         data.INV is int && data.DEL is int && data.RSL is int && data.RIN is int &&
         data.INT is int && data.ARR is int && data.TRF is int && data.DSP is int &&
         data.CHK is int && data.BRT is int && data.PAY is int && data.MTR is int &&
         data.EXP is int &&
+        (!('SRV' in data) || data.SRV is int) &&
         hasTimestamps(data);
     }
 
@@ -222,13 +223,15 @@ service cloud.firestore {
 
     function isValidCustomer(data, id) {
       return data.keys().hasAll(['id', 'name', 'phone', 'address', 'openingBalance', 'isProvider', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'name', 'phone', 'address', 'openingBalance', 'isProvider', 'note', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'phone', 'address', 'openingBalance', 'isProvider', 'accountType', 'allowedMoneyMoves', 'note', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) && data.id == id &&
         isValidStr(data.name, 200) &&
         isValidStr(data.phone, 80) &&
         isValidStr(data.address, 300) &&
         isValidNum(data.openingBalance) &&
         data.isProvider is bool &&
+        (!('accountType' in data) || data.accountType in ['customer', 'provider', 'both', 'service']) &&
+        (!('allowedMoneyMoves' in data) || data.allowedMoneyMoves in ['making', 'receiving', 'both']) &&
         isValidOptStr(data, 'note', 500) &&
         hasTimestamps(data);
     }
@@ -253,7 +256,7 @@ service cloud.firestore {
 
     function isValidStock(data, id) {
       return data.keys().hasAll(['id', 'itemId', 'branchId', 'batchNo', 'expiry', 'qty', 'cost', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'itemId', 'branchId', 'batchNo', 'expiry', 'qty', 'cost', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'itemId', 'branchId', 'batchNo', 'expiry', 'qty', 'cost', 'arrivalId', 'intakeId', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) && data.id == id &&
         isValidId(data.itemId) &&
         isValidId(data.branchId) &&
@@ -261,6 +264,8 @@ service cloud.firestore {
         isValidStr(data.expiry, 32) &&
         isValidNum(data.qty) && data.qty >= 0 &&
         isValidNum(data.cost) &&
+        (!('arrivalId' in data) || data.arrivalId == '' || isValidId(data.arrivalId)) &&
+        (!('intakeId' in data) || data.intakeId == '' || isValidId(data.intakeId)) &&
         hasTimestamps(data);
     }
 
@@ -329,7 +334,7 @@ service cloud.firestore {
 
     function isValidIntake(data, id) {
       return data.keys().hasAll(['id', 'no', 'date', 'providerId', 'branchId', 'total', 'lines', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'no', 'date', 'providerId', 'branchId', 'note', 'total', 'lines', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'no', 'date', 'providerId', 'branchId', 'note', 'total', 'currency', 'exchangeRate', 'foreignTotal', 'lines', 'lateCostNotices', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) && data.id == id &&
         isValidStr(data.no, 64) &&
         isValidStr(data.date, 32) &&
@@ -337,6 +342,29 @@ service cloud.firestore {
         isValidId(data.branchId) &&
         isValidOptStr(data, 'note', 1000) &&
         isValidNum(data.total) &&
+        isValidOptStr(data, 'currency', 20) &&
+        (!('exchangeRate' in data) || (data.exchangeRate is number && data.exchangeRate > 0)) &&
+        isValidOptNum(data, 'foreignTotal') &&
+        isValidList(data.lines, 500) &&
+        (!('lateCostNotices' in data) || isValidList(data.lateCostNotices, 50)) &&
+        hasTimestamps(data);
+    }
+
+    function isValidServiceReceipt(data, id) {
+      return data.keys().hasAll(['id', 'no', 'date', 'providerId', 'branchId', 'total', 'allocationMethod', 'intakeIds', 'lines', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'no', 'date', 'providerId', 'branchId', 'note', 'currency', 'exchangeRate', 'foreignTotal', 'total', 'allocationMethod', 'intakeIds', 'lines', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) && data.id == id &&
+        isValidStr(data.no, 64) &&
+        isValidStr(data.date, 32) &&
+        isValidId(data.providerId) &&
+        isValidId(data.branchId) &&
+        isValidOptStr(data, 'note', 1000) &&
+        isValidOptStr(data, 'currency', 20) &&
+        (!('exchangeRate' in data) || (data.exchangeRate is number && data.exchangeRate > 0)) &&
+        isValidOptNum(data, 'foreignTotal') &&
+        isValidNum(data.total) &&
+        data.allocationMethod in ['value', 'qty'] &&
+        isValidList(data.intakeIds, 200) &&
         isValidList(data.lines, 500) &&
         hasTimestamps(data);
     }
@@ -667,7 +695,15 @@ service cloud.firestore {
       allow update: if isValidId(invoiceId) &&
         isValidInvoice(incoming(), invoiceId) &&
         isUpdateMetaValid(invoiceId) &&
-        (isAdmin() || (hasPerm('edit_invoices') && inBranch(existing().branchId) && inBranch(incoming().branchId)));
+        (
+          isAdmin() ||
+          (hasPerm('edit_invoices') && inBranch(existing().branchId) && inBranch(incoming().branchId)) ||
+          (
+            inBranch(existing().branchId) &&
+            (hasPerm('purchasing') || hasPerm('edit_buying') || hasPerm('delete_buying')) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lines', 'updatedAt'])
+          )
+        );
       allow delete: if isValidId(invoiceId) && (isAdmin() || (hasPerm('delete_invoices') && inBranch(existing().branchId)));
     }
 
@@ -681,7 +717,15 @@ service cloud.firestore {
       allow update: if isValidId(deliveryId) &&
         isValidDelivery(incoming(), deliveryId) &&
         isUpdateMetaValid(deliveryId) &&
-        (isAdmin() || (hasPerm('edit_deliveries') && inBranch(existing().branchId) && inBranch(incoming().branchId)));
+        (
+          isAdmin() ||
+          (hasPerm('edit_deliveries') && inBranch(existing().branchId) && inBranch(incoming().branchId)) ||
+          (
+            inBranch(existing().branchId) &&
+            (hasPerm('purchasing') || hasPerm('edit_buying') || hasPerm('delete_buying')) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lines', 'updatedAt'])
+          )
+        );
       allow delete: if isValidId(deliveryId) && (isAdmin() || ((hasPerm('delete_deliveries') || hasPerm('delete_invoices') || hasPerm('delete_returns')) && inBranch(existing().branchId)));
     }
 
@@ -731,7 +775,15 @@ service cloud.firestore {
       allow update: if isValidId(intakeId) &&
         isValidIntake(incoming(), intakeId) &&
         isUpdateMetaValid(intakeId) &&
-        (isAdmin() || (hasPerm('edit_buying') && inBranch(existing().branchId) && inBranch(incoming().branchId)));
+        (
+          isAdmin() ||
+          (hasPerm('edit_buying') && inBranch(existing().branchId) && inBranch(incoming().branchId)) ||
+          (
+            inBranch(existing().branchId) &&
+            (hasPerm('purchasing') || hasPerm('delete_buying')) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lateCostNotices', 'updatedAt'])
+          )
+        );
       allow delete: if isValidId(intakeId) && (isAdmin() || (hasPerm('delete_buying') && inBranch(existing().branchId)));
     }
 
@@ -745,8 +797,38 @@ service cloud.firestore {
       allow update: if isValidId(arrivalId) &&
         isValidArrival(incoming(), arrivalId) &&
         isUpdateMetaValid(arrivalId) &&
-        (isAdmin() || (hasPerm('edit_buying') && inBranch(existing().branchId) && inBranch(incoming().branchId)));
+        (
+          isAdmin() ||
+          (hasPerm('edit_buying') && inBranch(existing().branchId) && inBranch(incoming().branchId)) ||
+          (
+            inBranch(existing().branchId) &&
+            (hasPerm('purchasing') || hasPerm('delete_buying')) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lines', 'updatedAt'])
+          )
+        );
       allow delete: if isValidId(arrivalId) && (isAdmin() || (hasPerm('delete_buying') && inBranch(existing().branchId)));
+    }
+
+    // 14b. Shipping & Service Receipts (branch-scoped)
+    match /serviceReceipts/{serviceReceiptId} {
+      allow get, list: if isAdmin() || (inBranch(existing().branchId) && (hasPerm('purchasing') || hasPerm('ledger') || hasPerm('reports')));
+      allow create: if isValidId(serviceReceiptId) &&
+        isValidServiceReceipt(incoming(), serviceReceiptId) &&
+        isCreateTimestampValid() &&
+        (isAdmin() || (hasPerm('purchasing') && inBranch(incoming().branchId)));
+      allow update: if isValidId(serviceReceiptId) &&
+        isValidServiceReceipt(incoming(), serviceReceiptId) &&
+        isUpdateMetaValid(serviceReceiptId) &&
+        (
+          isAdmin() ||
+          (hasPerm('edit_buying') && inBranch(existing().branchId) && inBranch(incoming().branchId)) ||
+          (
+            inBranch(existing().branchId) &&
+            hasPerm('delete_buying') &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['intakeIds', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(serviceReceiptId) && (isAdmin() || (hasPerm('delete_buying') && inBranch(existing().branchId)));
     }
 
     // 15. Payment Vouchers (branch-scoped)
@@ -812,6 +894,12 @@ service cloud.firestore {
             (hasPerm('edit_transfers') || (hasPerm('delete_transfers') && incoming().status == 'cancelled')) &&
             incoming().status in ['completed', 'cancelled'] &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'receivedDate', 'updatedAt'])
+          ) ||
+          (
+            (inBranch(existing().fromBranchId) || inBranch(existing().toBranchId)) &&
+            incoming().status == existing().status &&
+            (hasPerm('purchasing') || hasPerm('edit_buying') || hasPerm('delete_buying')) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lines', 'updatedAt'])
           )
         );
       allow delete: if isValidId(transferId) && (isAdmin() || (hasPerm('delete_transfers') && inBranch(existing().fromBranchId)));
@@ -838,6 +926,12 @@ service cloud.firestore {
             existing().status == 'pending' &&
             incoming().status in ['approved', 'rejected'] &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'loss', 'updatedAt'])
+          ) ||
+          (
+            inBranch(existing().branchId) &&
+            incoming().status == existing().status &&
+            (hasPerm('purchasing') || hasPerm('edit_buying') || hasPerm('delete_buying')) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lines', 'loss', 'updatedAt'])
           )
         );
       allow delete: if isValidId(disposalId) && (isAdmin() || (hasPerm('delete_disposals') && inBranch(existing().branchId)));

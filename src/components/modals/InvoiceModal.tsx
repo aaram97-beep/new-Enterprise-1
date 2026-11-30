@@ -15,6 +15,11 @@ import {
   processDirectSaleInvoiceStock,
   resolveInitialStockIdForInvoiceLine,
 } from '../../utils/directSale';
+import {
+  canActAsCustomer,
+  formatAccountTypeLabel,
+  resolveAccountType,
+} from '../../utils/accountRoles';
 import type { Invoice, InvoiceLine } from '../../types';
 import { Plus, Trash2 } from 'lucide-react';
 
@@ -75,12 +80,18 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ isOpen, onClose, inv
     );
   };
 
-  const customerAcRows = db.customers.map((c) => ({
-    id: c.id,
-    label: c.name,
-    sub: `${c.phone || ''}${c.isProvider ? '   provider' : ''}`.trim(),
-    code: c.phone || '',
-  }));
+  const customerAcRows = db.customers
+    .filter((c) => canActAsCustomer(c))
+    .map((c) => {
+      const role = resolveAccountType(c);
+      const roleNote = role !== 'customer' ? `   ${t(formatAccountTypeLabel(role))}` : '';
+      return {
+        id: c.id,
+        label: c.name,
+        sub: `${c.phone || ''}${roleNote}`.trim(),
+        code: c.phone || '',
+      };
+    });
 
   const itemAcRows = db.items.map((i) => ({
     id: i.id,
@@ -166,6 +177,10 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ isOpen, onClose, inv
   const handleSave = () => {
     if (!draft.customerId) {
       toastMsg(t('Choose a customer first'), 'error');
+      return;
+    }
+    if (!canActAsCustomer(selectedCustomer)) {
+      toastMsg(t('This account cannot be used as a customer'), 'error');
       return;
     }
     const validLines = draft.lines.filter((l) => l.itemId && r2(l.qty) > 0);

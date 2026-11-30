@@ -12,7 +12,7 @@ import {
   PermItem,
 } from '../../utils/permissions';
 import type { User, UserPermissions } from '../../types';
-import { Trash2, Edit3, BarChart3, ShieldAlert, Layers, Building2, CheckSquare, Square, ShieldCheck } from 'lucide-react';
+import { Trash2, Edit3, BarChart3, ShieldAlert, Layers, Building2, CheckSquare, Square, ShieldCheck, Eye, EyeOff } from 'lucide-react';
 
 interface UserModalProps {
   isOpen: boolean;
@@ -31,6 +31,7 @@ export const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, user }) =
   const [activeTab, setActiveTab] = useState<'del' | 'edit' | 'rep' | 'conf' | 'nav' | 'branch'>('del');
   const [filterQuery, setFilterQuery] = useState('');
   const [saving, setSaving] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
 
   useEffect(() => {
     const initPerms: UserPermissions = { ...(user.perms || {}) };
@@ -62,6 +63,7 @@ export const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, user }) =
     });
     setActiveTab('del');
     setFilterQuery('');
+    setShowPassword(false);
   }, [user, isOpen, db.branches]);
 
   const handleBranchToggle = (bId: string) => {
@@ -194,16 +196,29 @@ export const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, user }) =
           </div>
 
           <div>
-            <label className="block font-semibold text-slate-700 uppercase mb-1 text-[11px]">
+            <label htmlFor="user-modal-password" className="block font-semibold text-slate-700 uppercase mb-1 text-[11px]">
               {t('Password')}
             </label>
-            <input
-              type="password"
-              placeholder={draft.id ? '(unchanged)' : '••••••••'}
-              value={draft.pass}
-              onChange={(e) => setDraft((p) => ({ ...p, pass: e.target.value }))}
-              className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs bg-white focus:outline-none focus:ring-1 focus:ring-blue-500"
-            />
+            <div className="relative">
+              <input
+                id="user-modal-password"
+                type={showPassword ? 'text' : 'password'}
+                placeholder={draft.id ? '(unchanged)' : '••••••••'}
+                value={draft.pass}
+                onChange={(e) => setDraft((p) => ({ ...p, pass: e.target.value }))}
+                className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 pr-8 rtl:pr-2.5 rtl:pl-8 text-xs bg-white focus:outline-none focus:ring-1 focus:ring-blue-500"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={t(showPassword ? 'Hide password' : 'Show password')}
+                aria-pressed={showPassword}
+                title={t(showPassword ? 'Hide password' : 'Show password')}
+                className="absolute inset-y-0 right-0 rtl:right-auto rtl:left-0 px-2 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors cursor-pointer shadow-none! bg-transparent! border-0!"
+              >
+                {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
           </div>
 
           <div className="sm:col-span-2 flex items-center gap-4">

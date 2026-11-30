@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   sanitizeUserForFirestore,
+  sanitizeRecordForFirestore,
   computeFirestoreDiffOps,
   createEmptyKnownDocIds,
 } from '../utils/firestoreSync.ts';
@@ -21,9 +22,9 @@ test('firestore.rules enforces rules_version 2 and default-deny catch-all', () =
   assert.match(rulesText, /match \/\{document=\*\*\}\s*\{\s*allow read, write:\s*if false;/);
 });
 
-test('all 23 collections in firebase-blueprint.json have explicit match blocks in firestore.rules', () => {
+test('all 24 collections in firebase-blueprint.json have explicit match blocks in firestore.rules', () => {
   const paths = Object.keys(blueprint.firestore || {});
-  assert.equal(paths.length, 23);
+  assert.equal(paths.length, 24);
 
   const expectedMatches = [
     /match \/settings\/\{settingId\}/,
@@ -40,6 +41,7 @@ test('all 23 collections in firebase-blueprint.json have explicit match blocks i
     /match \/returnInvoices\/\{creditNoteId\}/,
     /match \/intakes\/\{intakeId\}/,
     /match \/arrivals\/\{arrivalId\}/,
+    /match \/serviceReceipts\/\{serviceReceiptId\}/,
     /match \/payments\/\{paymentId\}/,
     /match \/checks\/\{checkId\}/,
     /match \/transfers\/\{transferId\}/,
@@ -128,6 +130,34 @@ test('internal email auth mapping, soft-delete blocking, and RBAC + branch-scopi
   assert.match(rulesText, /existing\(\)\.status\s*==\s*'transit'/);
   assert.match(rulesText, /existing\(\)\.status\s*==\s*'pending'/);
   assert.match(rulesText, /allow update:\s*if false;/);
+
+  // Customer accountType & allowedMoneyMoves schema + rules enum checks (includes 'service')
+  const customerProps = blueprint.entities?.Customer?.properties || {};
+  assert.deepEqual(customerProps.accountType?.enum, ['customer', 'provider', 'both', 'service']);
+  assert.deepEqual(customerProps.allowedMoneyMoves?.enum, ['making', 'receiving', 'both']);
+  assert.match(rulesText, /data\.accountType in \['customer', 'provider', 'both', 'service'\]/);
+  assert.match(rulesText, /data\.allowedMoneyMoves in \['making', 'receiving', 'both'\]/);
+
+  // Intake multi-currency + lateCostNotices schema + rules checks
+  const intakeProps = blueprint.entities?.Intake?.properties || {};
+  assert.equal(intakeProps.currency?.type, 'string');
+  assert.equal(intakeProps.exchangeRate?.type, 'number');
+  assert.equal(intakeProps.foreignTotal?.type, 'number');
+  assert.equal(intakeProps.lateCostNotices?.type, 'array');
+  assert.match(rulesText, /isValidOptStr\(data, 'currency', 20\)/);
+  assert.match(rulesText, /data\.exchangeRate is number && data\.exchangeRate > 0/);
+  assert.match(rulesText, /isValidOptNum\(data, 'foreignTotal'\)/);
+  assert.match(rulesText, /isValidList\(data\.lateCostNotices, 50\)/);
+
+  // StockBatch lineage & ServiceReceipt schema + rules checks
+  const stockProps = blueprint.entities?.StockBatch?.properties || {};
+  assert.equal(stockProps.arrivalId?.type, 'string');
+  assert.equal(stockProps.intakeId?.type, 'string');
+  assert.match(rulesText, /isValidServiceReceipt\(data, id\)/);
+  assert.match(rulesText, /data\.allocationMethod in \['value', 'qty'\]/);
+  const srvProps = blueprint.entities?.ServiceReceipt?.properties || {};
+  assert.deepEqual(srvProps.allocationMethod?.enum, ['value', 'qty']);
+  assert.equal(srvProps.intakeIds?.type, 'array');
 });
 
 test('computeFirestoreDiffOps emits minimal incremental batch ops, soft-deletes users cleanly, and strips pass', () => {
@@ -191,4 +221,88 @@ test('computeFirestoreDiffOps emits minimal incremental batch ops, soft-deletes 
   assert.equal(softDelOps[0].data?.active, false);
   assert.equal(softDelOps[0].data?.deleted, true);
   assert.equal(softDelOps[0].data?.deletedAt, 1700000000123);
+
+  // Verify Intake multi-currency sanitization preserves valid FX fields and strips invalid/blank currency
+  const fxIntakeClean = sanitizeRecordForFirestore('intakes', {
+    id: 'int_fx_1',
+    no: 'INT-1001',
+    date: '2026-11-20',
+    providerId: 'prov_1',
+    branchId: 'b1',
+    note: 'EU supplier',
+    currency: 'EUR',
+    exchangeRate: 1.15,
+    foreignTotal: 1000,
+    total: 1150,
+    lines: [{ itemId: 'item1', qty: 10, cost: 100 }],
+  });
+  assert.equal(fxIntakeClean.currency, 'EUR');
+  assert.equal(fxIntakeClean.exchangeRate, 1.15);
+  assert.equal(fxIntakeClean.foreignTotal, 1000);
+  assert.equal(fxIntakeClean.total, 1150);
+
+  const baseIntakeClean = sanitizeRecordForFirestore('intakes', {
+    id: 'int_base_1',
+    no: 'INT-1002',
+    date: '2026-11-20',
+    providerId: 'prov_1',
+    branchId: 'b1',
+    note: '',
+    currency: '   ',
+    exchangeRate: 0,
+    total: 500,
+    lines: [{ itemId: 'item1', qty: 5, cost: 100 }],
+    lateCostNotices: [
+      {
+        id: 'n1',
+        ts: 1700000000100,
+        serviceReceiptId: 'srv_1',
+        serviceReceiptNo: 'SRV-1001',
+        addedBaseAmount: 100,
+        soldQtyAffected: 2,
+        arrivedQtyAffected: 5,
+        message: 'Late freight added',
+      },
+    ],
+  });
+  assert.equal('currency' in baseIntakeClean, false);
+  assert.equal('exchangeRate' in baseIntakeClean, false);
+  assert.equal((baseIntakeClean.lateCostNotices as unknown[]).length, 1);
+
+  // Verify ServiceReceipt sanitization preserves allocation, intakeIds, FX fields, and strips blank currency
+  const srvClean = sanitizeRecordForFirestore('serviceReceipts', {
+    id: 'srv_1',
+    no: 'SRV-1001',
+    date: '2026-11-21',
+    providerId: 'svc_1',
+    branchId: 'b1',
+    note: 'Ocean freight + customs',
+    currency: 'EUR',
+    exchangeRate: 1.1,
+    foreignTotal: 200,
+    total: 220,
+    allocationMethod: 'value',
+    intakeIds: ['int_fx_1', 'int_base_1'],
+    lines: [{ description: 'Freight', amount: 200 }],
+  });
+  assert.equal(srvClean.allocationMethod, 'value');
+  assert.deepEqual(srvClean.intakeIds, ['int_fx_1', 'int_base_1']);
+  assert.equal(srvClean.currency, 'EUR');
+  assert.equal(srvClean.exchangeRate, 1.1);
+  assert.equal(srvClean.total, 220);
+
+  // Verify StockBatch lineage sanitization
+  const stkClean = sanitizeRecordForFirestore('stocks', {
+    id: 'stk_1',
+    itemId: 'item1',
+    branchId: 'b1',
+    batchNo: 'LOT-9',
+    expiry: '2028-01-01',
+    qty: 10,
+    cost: 12.5,
+    arrivalId: 'arr_1',
+    intakeId: 'int_base_1',
+  });
+  assert.equal(stkClean.arrivalId, 'arr_1');
+  assert.equal(stkClean.intakeId, 'int_base_1');
 });

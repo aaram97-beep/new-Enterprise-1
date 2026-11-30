@@ -9,9 +9,13 @@ import {
   computeCashFlow,
   custBalance,
   intakeBalance,
+  serviceReceiptBalance,
+  supplierNativeBalances,
 } from '../../utils/calculations';
+import { fmtWithCurrency } from '../../utils/currency';
 import { exportCSV } from '../../utils/exportImport';
 import { printHtml, prHead, prFoot } from '../../utils/printService';
+import { canActAsProvider, canActAsService } from '../../utils/accountRoles';
 import { Download, Printer, Info } from 'lucide-react';
 
 export const AccountingView: React.FC = () => {
@@ -54,16 +58,32 @@ export const AccountingView: React.FC = () => {
 
   // 4. A/P Aging
   const apAgingRows = db.customers
-    .filter((c) => c.isProvider)
+    .filter((c) => canActAsProvider(c) || canActAsService(c))
     .map((c) => {
       const balance = custBalance(db, c);
-      const open = db.intakes.filter((p) => p.providerId === c.id && intakeBalance(db, p) > 0.005);
-      if (balance >= -0.005 || !open.length) return null;
+      const openIntakes = db.intakes.filter(
+        (p) => p.providerId === c.id && intakeBalance(db, p) > 0.005
+      );
+      const openServices = (db.serviceReceipts || []).filter(
+        (sr) => sr.providerId === c.id && serviceReceiptBalance(db, sr) > 0.005
+      );
+      const openDocs = [...openIntakes, ...openServices];
+      if (balance >= -0.005 || !openDocs.length) return null;
       const pays = db.payments.filter((p) => p.customerId === c.id && p.dir === 'out');
       const lastPay = pays.length ? pays.map((p) => p.date).sort().pop() : null;
-      const docAge = Math.max(...open.map((p) => diffDays(today, p.date || today)));
+      const docAge = Math.max(...openDocs.map((p) => diffDays(today, p.date || today)));
       const label = docAge <= 30 ? '0-30' : docAge <= 60 ? '31-60' : docAge <= 90 ? '61-90' : '90+';
-      return { id: c.id, name: c.name, balance: r2(-balance), count: open.length, lastPay, docAge, label };
+      const nativeBalances = supplierNativeBalances(db, c.id).filter((b) => b.isForeign);
+      return {
+        id: c.id,
+        name: c.name,
+        balance: r2(-balance),
+        count: openDocs.length,
+        lastPay,
+        docAge,
+        label,
+        nativeBalances,
+      };
     })
     .filter((r): r is NonNullable<typeof r> => r !== null)
     .sort((a, b) => b.docAge - a.docAge);
@@ -114,6 +134,8 @@ export const AccountingView: React.FC = () => {
         <tr><td>Discounts given</td><td class="num">${fmt(pnlRows.discGiven)}</td></tr>
         <tr><td>Write-offs & loss</td><td class="num">${fmt(pnlRows.writeoffs)}</td></tr>
         <tr><td>Operating expenses</td><td class="num">${fmt(pnlRows.opex)}</td></tr>
+        ${pnlRows.fxGain > 0.005 ? `<tr><td>Foreign exchange gain</td><td class="num">+ ${fmt(pnlRows.fxGain)}</td></tr>` : ''}
+        ${pnlRows.fxLoss > 0.005 ? `<tr><td>Foreign exchange loss</td><td class="num">- ${fmt(pnlRows.fxLoss)}</td></tr>` : ''}
         <tr class="grand"><td>NET INCOME</td><td class="num">${canViewCost() ? fmt(pnlRows.netIncome) : db.settings.isBranchCompany ? '*** (Managed by Main Branch)' : '*** (Restricted)'}</td></tr>
       </tbody></table></div>`;
       footNotes = db.settings.isBranchCompany
@@ -371,6 +393,8 @@ export const AccountingView: React.FC = () => {
                   { line: 'Discounts given', amount: pnlRows.discGiven, ...(isDirectSale ? {} : { basis: effectivePnlBasis }) },
                   { line: 'Write-offs', amount: pnlRows.writeoffs, ...(isDirectSale ? {} : { basis: effectivePnlBasis }) },
                   { line: 'Operating expenses', amount: pnlRows.opex, ...(isDirectSale ? {} : { basis: effectivePnlBasis }) },
+                  { line: 'Foreign exchange gain', amount: pnlRows.fxGain, ...(isDirectSale ? {} : { basis: effectivePnlBasis }) },
+                  { line: 'Foreign exchange loss', amount: pnlRows.fxLoss, ...(isDirectSale ? {} : { basis: effectivePnlBasis }) },
                   { line: 'NET INCOME', amount: canViewCost() ? pnlRows.netIncome : '***', ...(isDirectSale ? {} : { basis: effectivePnlBasis }) },
                 ])
               }
@@ -435,6 +459,22 @@ export const AccountingView: React.FC = () => {
                   <td className="px-4 py-2.5 text-slate-700">{t('Operating expenses')}</td>
                   <td className="text-right px-4 py-2.5 text-slate-600">- {fmt(pnlRows.opex)}</td>
                 </tr>
+                {pnlRows.fxGain > 0.005 && (
+                  <tr>
+                    <td className="px-4 py-2.5 text-slate-700">{t('Foreign exchange gain')}</td>
+                    <td className="text-right px-4 py-2.5 text-emerald-600 font-medium">
+                      + {fmt(pnlRows.fxGain)}
+                    </td>
+                  </tr>
+                )}
+                {pnlRows.fxLoss > 0.005 && (
+                  <tr>
+                    <td className="px-4 py-2.5 text-slate-700">{t('Foreign exchange loss')}</td>
+                    <td className="text-right px-4 py-2.5 text-rose-600 font-medium">
+                      - {fmt(pnlRows.fxLoss)}
+                    </td>
+                  </tr>
+                )}
                 <tr className="border-t-2 border-slate-300 font-bold text-base bg-slate-50">
                   <td className="px-4 py-3">{t('NET INCOME')}</td>
                   <td
@@ -470,6 +510,9 @@ export const AccountingView: React.FC = () => {
                   apAgingRows.map((r) => ({
                     provider: r.name,
                     totalPayable: r.balance,
+                    foreignPayables: r.nativeBalances
+                      .map((b) => fmtWithCurrency(b.foreignBalance, b.currency))
+                      .join(' | '),
                     openReceipts: r.count,
                     lastPayment: r.lastPay || 'never',
                     oldestDocDays: r.docAge,
@@ -509,7 +552,21 @@ export const AccountingView: React.FC = () => {
                 {apAgingRows.map((r) => (
                   <tr key={r.id} className="hover:bg-slate-50/70">
                     <td className="px-4 py-2.5 font-medium text-slate-900">{r.name}</td>
-                    <td className="text-center py-2.5 font-bold text-amber-600">{fmt(r.balance)}</td>
+                    <td className="text-center py-2.5 font-bold text-amber-600">
+                      <div>{fmt(r.balance)}</div>
+                      {r.nativeBalances.length > 0 && (
+                        <div className="flex flex-wrap justify-center gap-1 mt-0.5">
+                          {r.nativeBalances.map((nb) => (
+                            <span
+                              key={nb.currency}
+                              className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px] font-semibold"
+                            >
+                              {fmtWithCurrency(nb.foreignBalance, nb.currency)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </td>
                     <td className="text-center py-2.5 text-xs text-slate-500">{r.count}</td>
                     <td className="text-center py-2.5 text-xs font-mono">{r.docAge}d</td>
                     <td className="text-center py-2.5">

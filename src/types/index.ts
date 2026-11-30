@@ -117,6 +117,10 @@ export interface UserSession {
   username: string;
 }
 
+export type AccountType = 'customer' | 'provider' | 'both' | 'service';
+export type AllowedMoneyMoves = 'making' | 'receiving' | 'both';
+export type ServiceAllocationMethod = 'value' | 'qty';
+
 export interface Customer {
   id: string;
   name: string;
@@ -124,6 +128,8 @@ export interface Customer {
   address: string;
   openingBalance: number;
   isProvider: boolean;
+  accountType?: AccountType;
+  allowedMoneyMoves?: AllowedMoneyMoves;
   note?: string;
 }
 
@@ -150,6 +156,8 @@ export interface StockBatch {
   expiry: string;
   qty: number;
   cost: number;
+  arrivalId?: string;
+  intakeId?: string;
 }
 
 export interface InvoiceLine {
@@ -159,6 +167,8 @@ export interface InvoiceLine {
   discType: 'pct' | 'amt';
   discVal: number;
   stockId?: string;
+  arrivalId?: string;
+  intakeId?: string;
   batchNo?: string;
   expiry?: string;
   cost?: number;
@@ -183,6 +193,9 @@ export interface Invoice {
 export interface DeliveryLine {
   itemId: string;
   qty: number;
+  stockId?: string;
+  arrivalId?: string;
+  intakeId?: string;
   batchNo?: string;
   expiry?: string;
   cost?: number;
@@ -236,6 +249,17 @@ export interface ReturnInvoice {
   total: number;
 }
 
+export interface LateCostNotice {
+  id: string;
+  ts: number;
+  serviceReceiptId: string;
+  serviceReceiptNo: string;
+  addedBaseAmount: number;
+  soldQtyAffected: number;
+  arrivedQtyAffected: number;
+  message: string;
+}
+
 export interface IntakeLine {
   itemId: string;
   qty: number;
@@ -250,8 +274,33 @@ export interface Intake {
   providerId: string;
   branchId: string;
   note?: string;
+  currency?: string;
+  exchangeRate?: number;
+  foreignTotal?: number;
   total: number;
   lines: IntakeLine[];
+  lateCostNotices?: LateCostNotice[];
+}
+
+export interface ServiceReceiptLine {
+  description: string;
+  amount: number;
+}
+
+export interface ServiceReceipt {
+  id: string;
+  no: string;
+  date: string;
+  providerId: string;
+  branchId: string;
+  intakeIds: string[];
+  allocationMethod?: ServiceAllocationMethod;
+  currency?: string;
+  exchangeRate?: number;
+  foreignTotal?: number;
+  total: number;
+  note?: string;
+  lines: ServiceReceiptLine[];
 }
 
 export interface ArrivalLine {
@@ -274,9 +323,14 @@ export interface Arrival {
 }
 
 export interface PaymentAllocation {
-  type: 'invoice' | 'intake' | 'opening';
+  type: 'invoice' | 'intake' | 'service' | 'opening';
   docId: string;
   amount: number;
+  currency?: string;
+  foreignAmount?: number;
+  exchangeRate?: number;
+  bookedAmount?: number;
+  fxDiff?: number;
 }
 
 export interface Payment {
@@ -327,6 +381,8 @@ export interface TransferLine {
   qty: number;
   cost: number;
   stockId?: string | null;
+  arrivalId?: string;
+  intakeId?: string;
 }
 
 export interface Transfer {
@@ -345,6 +401,9 @@ export interface DisposalLine {
   stockId?: string | null;
   itemId: string | null;
   batchNo?: string;
+  expiry?: string;
+  arrivalId?: string;
+  intakeId?: string;
   qty: number;
   cost: number;
   reason: string;
@@ -457,6 +516,7 @@ export interface DatabaseSchema {
   returnSlips: ReturnSlip[];
   returnInvoices: ReturnInvoice[];
   intakes: Intake[];
+  serviceReceipts: ServiceReceipt[];
   arrivals: Arrival[];
   payments: Payment[];
   checks: CheckDoc[];

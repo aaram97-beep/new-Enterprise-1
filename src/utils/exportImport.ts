@@ -1,5 +1,11 @@
 import * as XLSX from 'xlsx';
+import type { Settings } from '../types';
 import { todayStr, pad2, fmtDate, toIsoDate } from './formatters';
+import {
+  validateTrackingLine,
+  type ItemTrackingInput,
+  type TrackingValidationResult,
+} from './tracking';
 
 export const exportCSV = (fname: string, rows: Record<string, any>[]): void => {
   if (!rows || !rows.length) return;
@@ -121,6 +127,25 @@ export function importExpiry(v: any): string {
   }
   return s;
 }
+
+export const prepareStockImportTracking = (
+  settings: Pick<Settings, 'lotExpiryMode' | 'trackBatchExpiry'> | null | undefined,
+  item: (ItemTrackingInput & { name?: string }) | null | undefined,
+  rawBatchNo: unknown,
+  rawExpiry: unknown,
+  t: (s: string) => string = (s) => s
+): TrackingValidationResult => {
+  const parsedExpiry = importExpiry(rawExpiry);
+  return validateTrackingLine(
+    settings,
+    item,
+    {
+      batchNo: rawBatchNo == null ? '' : String(rawBatchNo),
+      expiry: parsedExpiry,
+    },
+    t
+  );
+};
 
 export async function parseFileForImport(
   file: File

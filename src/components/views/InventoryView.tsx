@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useIMS } from '../../context/IMSContext';
 import { fmt } from '../../utils/formatters';
 import { resolveItemTracking } from '../../utils/tracking';
+import { computeItemCostProfitRows } from '../../utils/landedCost';
 import { Plus, SlidersHorizontal, Layers, Edit2, Trash2 } from 'lucide-react';
 import type { Item } from '../../types';
 
@@ -18,8 +19,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   onOpenAdjust,
   onOpenBatches,
 }) => {
-  const { db, branchId, stockOf, deleteItem, t, canDelete, canEdit, canAdjustInventory, canViewCost, maskCost } = useIMS();
+  const { db, branchId, stockOf, stocksOf, deleteItem, t, canDelete, canEdit, canAdjustInventory, canViewCost, maskCost } = useIMS();
   const [search, setSearch] = useState('');
+
+  const costProfitByItem = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof computeItemCostProfitRows>[number]>();
+    computeItemCostProfitRows(db, branchId).forEach((row) => map.set(row.itemId, row));
+    return map;
+  }, [db, branchId]);
 
   const q = search.trim().toLowerCase();
   let list = db.items;
@@ -95,7 +102,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         {list.map((i) => {
           const eff = resolveItemTracking(db.settings, i);
           const badgeText = eff.mode === 'both' ? 'Lot + Exp' : eff.mode === 'lot' ? 'Lot' : 'Exp';
-          const hasBatches = eff.trackLot || eff.trackExpiry;
+          const layerCount = stocksOf(i.id, null).length;
+          const hasBatches = layerCount > 0 || eff.trackLot || eff.trackExpiry;
+          const cp = costProfitByItem.get(i.id);
+          const unitCost = cp ? cp.weightedUnitCost : i.cost;
+          const unitProfit = cp ? cp.unitProfit : 0;
+          const marginPct = cp ? cp.marginPct : 0;
 
           return (
             <div key={i.id} className="p-3.5 space-y-2.5">
@@ -106,6 +118,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     {eff.mode !== 'none' && (
                       <span className="text-[10px] bg-indigo-100 text-indigo-700 font-semibold px-2 py-0.5 rounded-full">
                         {t(badgeText)}
+                      </span>
+                    )}
+                    {layerCount > 1 && (
+                      <span className="text-[10px] bg-teal-50 text-teal-700 font-semibold px-2 py-0.5 rounded-full">
+                        {layerCount} {t('layers')}
                       </span>
                     )}
                   </div>
@@ -126,14 +143,28 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </span>
               </div>
 
-              <div className="grid grid-cols-4 gap-2 bg-slate-50 rounded-lg px-2.5 py-2 text-xs tabular-nums">
+              <div className="grid grid-cols-5 gap-2 bg-slate-50 rounded-lg px-2.5 py-2 text-xs tabular-nums">
                 <div>
                   <div className="text-[10px] uppercase text-slate-400">{t('Cost')}</div>
-                  <div className="font-mono text-slate-600">{maskCost(i.cost)}</div>
+                  <div className="font-mono text-slate-600">{maskCost(unitCost)}</div>
                 </div>
                 <div>
                   <div className="text-[10px] uppercase text-slate-400">{t('Price')}</div>
                   <div className="font-semibold text-slate-900">{fmt(i.price)}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] uppercase text-slate-400">{t('Unit Profit')}</div>
+                  <div
+                    className={`font-semibold ${
+                      canViewCost()
+                        ? unitProfit >= 0
+                          ? 'text-emerald-700'
+                          : 'text-rose-600'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    {canViewCost() ? `${fmt(unitProfit)} (${marginPct}%)` : '***'}
+                  </div>
                 </div>
                 <div>
                   <div className="text-[10px] uppercase text-slate-400">{t('Total')}</div>
@@ -198,6 +229,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               <th className="text-left px-3 py-2.5">{t('Company / Group')}</th>
               <th className="text-center px-3 py-2.5">{t('Cost')}</th>
               <th className="text-center px-3 py-2.5">{t('Price')}</th>
+              <th className="text-center px-3 py-2.5">{t('Profit / Unit')}</th>
               <th className="text-center px-3 py-2.5">{t('Total')}</th>
               <th className="text-center px-3 py-2.5">{branchId === 'all' ? t('All Branches') : t('This Branch')}</th>
               <th className="text-center px-3 py-2.5">{t('Status')}</th>
@@ -205,35 +237,58 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {list.map((i) => (
+            {list.map((i) => {
+              const eff = resolveItemTracking(db.settings, i);
+              const layerCount = stocksOf(i.id, null).length;
+              const showBatches = layerCount > 0 || eff.trackLot || eff.trackExpiry;
+              const cp = costProfitByItem.get(i.id);
+              const unitCost = cp ? cp.weightedUnitCost : i.cost;
+              const unitProfit = cp ? cp.unitProfit : 0;
+              const marginPct = cp ? cp.marginPct : 0;
+              return (
               <tr key={i.id} className="hover:bg-slate-50/80 transition-colors">
                 <td className="px-3 py-2.5 font-mono text-xs font-semibold text-slate-900">
                   {i.sku}
                 </td>
                 <td className="px-3 py-2.5 font-medium text-slate-900">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
                     <span>{i.name}</span>
-                    {(() => {
-                      const eff = resolveItemTracking(db.settings, i);
-                      if (eff.mode === 'none') return null;
-                      const badgeText =
-                        eff.mode === 'both' ? 'Lot + Exp' : eff.mode === 'lot' ? 'Lot' : 'Exp';
-                      return (
-                        <span className="text-[10px] bg-indigo-100 text-indigo-700 font-semibold px-2 py-0.5 rounded-full">
-                          {t(badgeText)}
-                        </span>
-                      );
-                    })()}
+                    {eff.mode !== 'none' && (
+                      <span className="text-[10px] bg-indigo-100 text-indigo-700 font-semibold px-2 py-0.5 rounded-full">
+                        {t(eff.mode === 'both' ? 'Lot + Exp' : eff.mode === 'lot' ? 'Lot' : 'Exp')}
+                      </span>
+                    )}
+                    {layerCount > 1 && (
+                      <span className="text-[10px] bg-teal-50 text-teal-700 font-semibold px-2 py-0.5 rounded-full">
+                        {layerCount} {t('layers')}
+                      </span>
+                    )}
                   </div>
                   {i.note && <div className="text-[11px] text-slate-400 mt-0.5">{i.note}</div>}
                 </td>
                 <td className="px-3 py-2.5 text-xs text-slate-500">
                   {i.company || '—'} / {i.group || '—'}
                 </td>
-                <td className="text-center py-2.5 text-xs text-slate-600 font-mono">
-                  {maskCost(i.cost)}
+                <td className="text-center py-2.5 text-xs text-slate-600 font-mono tabular-nums">
+                  {maskCost(unitCost)}
                 </td>
-                <td className="text-center py-2.5 font-semibold text-slate-900">{fmt(i.price)}</td>
+                <td className="text-center py-2.5 font-semibold text-slate-900 tabular-nums">
+                  {fmt(i.price)}
+                </td>
+                <td className="text-center py-2.5 text-xs tabular-nums">
+                  {canViewCost() ? (
+                    <span
+                      className={`font-semibold ${
+                        unitProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                      }`}
+                    >
+                      {fmt(unitProfit)}{' '}
+                      <span className="text-[10px] text-slate-400">({marginPct}%)</span>
+                    </span>
+                  ) : (
+                    <span className="text-slate-400">***</span>
+                  )}
+                </td>
                 <td className="text-center py-2.5 font-bold text-slate-900">
                   {stockOf(i.id, null)}
                 </td>
@@ -250,10 +305,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   </span>
                 </td>
                 <td className="px-4 py-2.5 text-right whitespace-nowrap text-xs space-x-2">
-                  {(() => {
-                    const eff = resolveItemTracking(db.settings, i);
-                    return eff.trackLot || eff.trackExpiry;
-                  })() && (
+                  {showBatches && (
                     <button
                       type="button"
                       onClick={() => onOpenBatches(i)}
@@ -284,10 +336,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   )}
                 </td>
               </tr>
-            ))}
+              );
+            })}
             {list.length === 0 && (
               <tr>
-                <td colSpan={9} className="p-8 text-center text-slate-400 text-sm">
+                <td colSpan={10} className="p-8 text-center text-slate-400 text-sm">
                   {t('No items.')}
                 </td>
               </tr>

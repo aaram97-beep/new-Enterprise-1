@@ -215,6 +215,8 @@ export const TransferModal: React.FC<TransferModalProps> = ({
         qty: r2(l.qty),
         cost: res.cost || 0,
         stockId: l.stockId,
+        ...(res.arrivalId ? { arrivalId: res.arrivalId } : {}),
+        ...(res.intakeId ? { intakeId: res.intakeId } : {}),
       });
     }
 

@@ -6,11 +6,31 @@ import { r2, fmt, fmtDate, todayStr, addDays, uid, parseDiscountInput } from '..
 import {
   invBalance,
   intakeBalance,
+  intakeForeignBalance,
+  serviceReceiptBalance,
+  serviceReceiptForeignBalance,
   custBalance,
   accBalance,
   openingBalanceRemaining,
+  supplierNativeBalances,
 } from '../../utils/calculations';
-import type { Payment, PaymentAllocation, CheckDoc } from '../../types';
+import {
+  computeIntakeAllocationSettlement,
+  fmtWithCurrency,
+  intakeCurrency,
+  intakeExchangeRate,
+  isForeignIntake,
+  resolveBaseCurrency,
+  roundRate,
+} from '../../utils/currency';
+import {
+  canDoMoneyMove,
+  canMakePayment,
+  canReceivePayment,
+  formatAccountTypeLabel,
+  resolveAccountType,
+} from '../../utils/accountRoles';
+import type { Intake, ServiceReceipt, Payment, PaymentAllocation, CheckDoc } from '../../types';
 import { Plus, Trash2 } from 'lucide-react';
 
 interface PaymentModalProps {
@@ -21,12 +41,15 @@ interface PaymentModalProps {
   initialAmount?: number;
   initialNote?: string;
   lockedCustomer?: boolean;
+  initialDocId?: string;
 }
 
 interface PaymentAllocationLine {
   id: string;
-  docKey: string; // '' | 'opening' | invoiceId | intakeId
+  docKey: string; // '' | 'opening' | invoiceId | intakeId | serviceReceiptId
   amount: number | '';
+  foreignAmount: number | '';
+  exchangeRate: string;
 }
 
 export const PaymentModal: React.FC<PaymentModalProps> = ({
@@ -37,13 +60,15 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   initialAmount = 0,
   initialNote = '',
   lockedCustomer = false,
+  initialDocId,
 }) => {
   const { db, branchId, confirmPayment, saveCheck, canAccess, nextNo, toastMsg, t } = useIMS();
+  const baseCurrency = resolveBaseCurrency(db);
   const canUseChecks = canAccess('checks');
   const [dir, setDir] = useState<'in' | 'out'>(initialDirection);
   const [customerId, setCustomerId] = useState<string | null>(initialCustomer);
   const [lines, setLines] = useState<PaymentAllocationLine[]>([
-    { id: uid(), docKey: '', amount: '' },
+    { id: uid(), docKey: '', amount: '', foreignAmount: '', exchangeRate: '' },
   ]);
   const [disc, setDisc] = useState<number>(0);
   const [date, setDate] = useState<string>(todayStr());
@@ -81,17 +106,40 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         db.accounts[0];
       if (defaultAcc) setAccountId(defaultAcc.id);
 
-      // Pre-select document if opened directly for an invoice / intake from initialNote
-      let preselectedDocKey = '';
-      if (initialCustomer && initialNote) {
-        const match = initialNote.match(/For\s+(INV-[^\s]+|INT-[^\s]+|ARR-[^\s]+)/i);
+      // Pre-select document if opened directly for an invoice / intake / service receipt
+      let preselectedDocKey = initialDocId || '';
+      if (!preselectedDocKey && initialCustomer && initialNote) {
+        const match = initialNote.match(/For\s+([^\s]+)/i);
         if (match) {
           const docNo = match[1].toUpperCase();
-          const found = (initialDirection === 'in' ? db.invoices : db.intakes).find(
-            (d) => (d.no || '').toUpperCase() === docNo
-          );
+          const pool =
+            initialDirection === 'in'
+              ? db.invoices
+              : [...db.intakes, ...(db.serviceReceipts || [])];
+          const found = pool.find((d) => (d.no || '').toUpperCase() === docNo);
           if (found) {
             preselectedDocKey = found.id;
+          }
+        }
+      }
+
+      let initForeignAmount: number | '' = '';
+      let initRate = '';
+      let initBaseAmount: number | '' = initialAmount > 0 ? initialAmount : '';
+
+      if (preselectedDocKey && initialDirection === 'out') {
+        const foundIntake = db.intakes.find((i) => i.id === preselectedDocKey);
+        const foundService = (db.serviceReceipts || []).find((s) => s.id === preselectedDocKey);
+        const fxDoc = foundIntake || foundService;
+        if (fxDoc && isForeignIntake(fxDoc, baseCurrency)) {
+          const bRate = intakeExchangeRate(fxDoc, baseCurrency);
+          const fBal = foundIntake
+            ? intakeForeignBalance(db, foundIntake)
+            : serviceReceiptForeignBalance(db, foundService!);
+          initRate = String(bRate);
+          if (initialAmount > 0) {
+            initForeignAmount = fBal > 0.005 ? fBal : r2(initialAmount / bRate);
+            initBaseAmount = r2(Number(initForeignAmount) * bRate);
           }
         }
       }
@@ -100,30 +148,46 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         {
           id: uid(),
           docKey: preselectedDocKey,
-          amount: initialAmount > 0 ? initialAmount : '',
+          amount: initBaseAmount,
+          foreignAmount: initForeignAmount,
+          exchangeRate: initRate,
         },
       ]);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     initialCustomer,
     initialDirection,
     initialAmount,
     initialNote,
+    initialDocId,
     branchId,
+    baseCurrency,
     db.accounts,
     db.invoices,
     db.intakes,
+    db.serviceReceipts,
     isOpen,
   ]);
 
-  const custAcRows = db.customers.map((c) => ({
-    id: c.id,
-    label: c.name,
-    sub: `${c.phone || ''}${c.isProvider ? '   provider' : ''}`.trim(),
-    code: c.phone || '',
-  }));
+  const custAcRows = db.customers
+    .filter((c) => (dir === 'in' ? canReceivePayment(c) : canMakePayment(c)))
+    .map((c) => {
+      const role = resolveAccountType(c);
+      const roleNote = role !== 'customer' ? `   ${t(formatAccountTypeLabel(role))}` : '';
+      return {
+        id: c.id,
+        label: c.name,
+        sub: `${c.phone || ''}${roleNote}`.trim(),
+        code: c.phone || '',
+      };
+    });
 
   const selectedCustomer = db.customers.find((c) => c.id === customerId);
+  const nativePayables =
+    dir === 'out' && selectedCustomer
+      ? supplierNativeBalances(db, selectedCustomer.id).filter((b) => b.isForeign)
+      : [];
 
   // Available open documents and opening balance for the selected customer
   const availableDocs = () => {
@@ -133,7 +197,13 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
       no: string;
       date?: string;
       balance: number;
-      type: 'invoice' | 'intake' | 'opening';
+      foreignBalance?: number;
+      currency?: string;
+      bookingRate?: number;
+      isForeign?: boolean;
+      intake?: Intake;
+      service?: ServiceReceipt;
+      type: 'invoice' | 'intake' | 'service' | 'opening';
       label: string;
     }[] = [];
 
@@ -145,11 +215,11 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         no: t('Opening Balance'),
         balance: openRem,
         type: 'opening',
-        label: `${t('Opening Balance')} • ${t('Balance Due')}: ${fmt(openRem)}`,
+        label: `${t('Opening Balance')} • ${t('Balance Due')}: ${fmtWithCurrency(openRem, baseCurrency)}`,
       });
     }
 
-    // 2. Open invoices or buying receipts
+    // 2. Open invoices or buying/service receipts
     if (dir === 'in') {
       db.invoices.forEach((s) => {
         if (s.customerId === customerId) {
@@ -169,15 +239,53 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     } else {
       db.intakes.forEach((p) => {
         if (p.providerId === customerId) {
-          const b = intakeBalance(db, p);
-          if (b > 0.005) {
+          const isForeign = isForeignIntake(p, baseCurrency);
+          const fBal = intakeForeignBalance(db, p);
+          const bBal = intakeBalance(db, p);
+          if ((isForeign ? fBal : bBal) > 0.005) {
+            const cur = intakeCurrency(p, baseCurrency);
+            const bRate = intakeExchangeRate(p, baseCurrency);
             docs.push({
               id: p.id,
               no: p.no,
               date: p.date,
-              balance: b,
+              balance: bBal,
+              foreignBalance: fBal,
+              currency: cur,
+              bookingRate: bRate,
+              isForeign,
+              intake: p,
               type: 'intake',
-              label: `${p.no} • ${fmtDate(p.date)} • ${t('Balance Due')}: ${fmt(b)}`,
+              label: isForeign
+                ? `${p.no} • ${fmtDate(p.date)} • ${t('Balance Due')}: ${fmtWithCurrency(fBal, cur)} (= ${fmtWithCurrency(bBal, baseCurrency)} @ ${bRate})`
+                : `${p.no} • ${fmtDate(p.date)} • ${t('Balance Due')}: ${fmt(bBal)}`,
+            });
+          }
+        }
+      });
+
+      (db.serviceReceipts || []).forEach((sr) => {
+        if (sr.providerId === customerId) {
+          const isForeign = isForeignIntake(sr, baseCurrency);
+          const fBal = serviceReceiptForeignBalance(db, sr);
+          const bBal = serviceReceiptBalance(db, sr);
+          if ((isForeign ? fBal : bBal) > 0.005) {
+            const cur = intakeCurrency(sr, baseCurrency);
+            const bRate = intakeExchangeRate(sr, baseCurrency);
+            docs.push({
+              id: sr.id,
+              no: sr.no,
+              date: sr.date,
+              balance: bBal,
+              foreignBalance: fBal,
+              currency: cur,
+              bookingRate: bRate,
+              isForeign,
+              service: sr,
+              type: 'service',
+              label: isForeign
+                ? `${sr.no} (${t('Service')}) • ${fmtDate(sr.date)} • ${t('Balance Due')}: ${fmtWithCurrency(fBal, cur)} (= ${fmtWithCurrency(bBal, baseCurrency)} @ ${bRate})`
+                : `${sr.no} (${t('Service')}) • ${fmtDate(sr.date)} • ${t('Balance Due')}: ${fmt(bBal)}`,
             });
           }
         }
@@ -194,19 +302,53 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const availableDocsList = availableDocs();
 
   const handleDirChange = (newDir: 'in' | 'out') => {
+    if (lockedCustomer && selectedCustomer && !canDoMoneyMove(selectedCustomer, newDir)) {
+      toastMsg(
+        t(
+          newDir === 'in'
+            ? 'This account is not allowed to receive payments'
+            : 'This account is not allowed to make payments'
+        ),
+        'error'
+      );
+      return;
+    }
     setDir(newDir);
-    setLines([{ id: uid(), docKey: '', amount: '' }]);
+    if (!lockedCustomer && selectedCustomer && !canDoMoneyMove(selectedCustomer, newDir)) {
+      setCustomerId(null);
+    }
+    setLines([{ id: uid(), docKey: '', amount: '', foreignAmount: '', exchangeRate: '' }]);
   };
 
   const handlePickCustomer = (newCustId: string) => {
     setCustomerId(newCustId);
-    setLines([{ id: uid(), docKey: '', amount: '' }]);
+    setLines([{ id: uid(), docKey: '', amount: '', foreignAmount: '', exchangeRate: '' }]);
   };
 
   const handleLineDocChange = (lineId: string, newDocKey: string) => {
-    // Note: Do NOT auto-fill amount, preserve user's entered amount
+    const pickedDoc = availableDocsList.find((d) => d.id === newDocKey);
+    // Preserve user's entered amount without auto-filling empty amounts
     setLines((prev) =>
-      prev.map((l) => (l.id === lineId ? { ...l, docKey: newDocKey } : l))
+      prev.map((l) => {
+        if (l.id !== lineId) return l;
+        if (pickedDoc?.isForeign && pickedDoc.bookingRate) {
+          const rate = pickedDoc.bookingRate;
+          const nextForeign =
+            l.amount !== '' && +l.amount > 0 ? r2(+l.amount / rate) : '';
+          return {
+            ...l,
+            docKey: newDocKey,
+            exchangeRate: String(rate),
+            foreignAmount: nextForeign,
+          };
+        }
+        return {
+          ...l,
+          docKey: newDocKey,
+          foreignAmount: '',
+          exchangeRate: '',
+        };
+      })
     );
   };
 
@@ -217,14 +359,51 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     );
   };
 
+  const handleForeignLineChange = (
+    lineId: string,
+    patch: { foreignAmount?: string; exchangeRate?: string }
+  ) => {
+    setLines((prev) =>
+      prev.map((l) => {
+        if (l.id !== lineId) return l;
+        const nextForeignRaw =
+          patch.foreignAmount !== undefined
+            ? patch.foreignAmount === ''
+              ? ''
+              : Math.max(0, +patch.foreignAmount)
+            : l.foreignAmount;
+        const nextRateStr =
+          patch.exchangeRate !== undefined ? patch.exchangeRate : l.exchangeRate;
+        const rateNum = Number(nextRateStr);
+        const nextBase =
+          nextForeignRaw !== '' && Number.isFinite(rateNum) && rateNum > 0
+            ? r2(Number(nextForeignRaw) * roundRate(rateNum))
+            : nextForeignRaw === ''
+            ? ''
+            : 0;
+        return {
+          ...l,
+          foreignAmount: nextForeignRaw,
+          exchangeRate: nextRateStr,
+          amount: nextBase,
+        };
+      })
+    );
+  };
+
   const handleAddLine = () => {
-    setLines((prev) => [...prev, { id: uid(), docKey: '', amount: '' }]);
+    setLines((prev) => [
+      ...prev,
+      { id: uid(), docKey: '', amount: '', foreignAmount: '', exchangeRate: '' },
+    ]);
   };
 
   const handleRemoveLine = (lineId: string) => {
     setLines((prev) => {
       const next = prev.filter((l) => l.id !== lineId);
-      return next.length > 0 ? next : [{ id: uid(), docKey: '', amount: '' }];
+      return next.length > 0
+        ? next
+        : [{ id: uid(), docKey: '', amount: '', foreignAmount: '', exchangeRate: '' }];
     });
   };
 
@@ -233,6 +412,26 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   );
   const dsc = r2(disc);
   const netPayment = r2(Math.max(0, grossAllocated - dsc));
+
+  // Total realized FX difference across all foreign allocation lines
+  const totalFxDiff = r2(
+    lines.reduce((sum, l) => {
+      const doc = availableDocsList.find((d) => d.id === l.docKey);
+      const fxTarget = doc?.intake || doc?.service;
+      if (!doc?.isForeign || !fxTarget || !(+l.foreignAmount > 0.005)) return sum;
+      const rateNum = Number(l.exchangeRate);
+      if (!(rateNum > 0)) return sum;
+      const settlement = computeIntakeAllocationSettlement({
+        intake: fxTarget,
+        baseCurrency,
+        remainingForeignBalance: doc.foreignBalance || 0,
+        remainingBookedBaseBalance: doc.balance,
+        foreignAmount: +l.foreignAmount,
+        paymentExchangeRate: rateNum,
+      });
+      return r2(sum + settlement.fxDiff);
+    }, 0)
+  );
 
   const handleMethodChange = (newMethod: string) => {
     setMethod(newMethod);
@@ -252,6 +451,37 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     if (!customerId) {
       toastMsg(t('No account selected'), 'error');
       return;
+    }
+    if (!canDoMoneyMove(selectedCustomer, dir)) {
+      toastMsg(
+        t(
+          dir === 'in'
+            ? 'This account is not allowed to receive payments'
+            : 'This account is not allowed to make payments'
+        ),
+        'error'
+      );
+      return;
+    }
+
+    // Validate foreign lines before filtering
+    for (const l of lines) {
+      const doc = availableDocsList.find((d) => d.id === l.docKey);
+      if (doc?.isForeign) {
+        const fAmt = +(l.foreignAmount || 0);
+        const rateNum = Number(l.exchangeRate);
+        if (fAmt > 0.005 && !(rateNum > 0)) {
+          toastMsg(t('Please enter a valid exchange rate greater than 0'), 'error');
+          return;
+        }
+        if (fAmt > (doc.foreignBalance || 0) + 0.005) {
+          toastMsg(
+            `${t('Amount exceeds invoice balance')} ${doc.no} (${fmtWithCurrency(doc.foreignBalance || 0, doc.currency)} ${t('Balance Due')})`,
+            'error'
+          );
+          return;
+        }
+      }
     }
 
     const validLines = lines.filter((l) => +l.amount > 0.005);
@@ -283,11 +513,11 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
       }
     }
 
-    // Validate that entered amounts do not exceed due balances if attached to a specific doc
+    // Validate that entered amounts do not exceed due balances if attached to a specific base doc
     for (const l of validLines) {
       if (l.docKey && l.docKey !== 'unallocated') {
         const doc = availableDocsList.find((d) => d.id === l.docKey);
-        if (doc && +l.amount > doc.balance + 0.005) {
+        if (doc && !doc.isForeign && +l.amount > doc.balance + 0.005) {
           toastMsg(
             `${t('Amount exceeds invoice balance')} ${doc.no} (${fmt(doc.balance)} ${t('Balance Due')})`,
             'error'
@@ -307,11 +537,36 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
             amount: r2(+l.amount),
           });
         } else {
-          allocs.push({
-            type: dir === 'in' ? 'invoice' : 'intake',
-            docId: l.docKey,
-            amount: r2(+l.amount),
-          });
+          const doc = availableDocsList.find((d) => d.id === l.docKey);
+          const fxTarget = doc?.intake || doc?.service;
+          const allocType =
+            dir === 'in' ? 'invoice' : doc?.type === 'service' ? 'service' : 'intake';
+          if (doc?.isForeign && fxTarget) {
+            const settlement = computeIntakeAllocationSettlement({
+              intake: fxTarget,
+              baseCurrency,
+              remainingForeignBalance: doc.foreignBalance || 0,
+              remainingBookedBaseBalance: doc.balance,
+              foreignAmount: +(l.foreignAmount || 0),
+              paymentExchangeRate: Number(l.exchangeRate),
+            });
+            allocs.push({
+              type: allocType,
+              docId: l.docKey,
+              amount: settlement.actualBasePaid,
+              currency: doc.currency,
+              foreignAmount: settlement.foreignSettled,
+              exchangeRate: settlement.paymentExchangeRate,
+              bookedAmount: settlement.bookedBaseRelieved,
+              fxDiff: settlement.fxDiff,
+            });
+          } else {
+            allocs.push({
+              type: allocType,
+              docId: l.docKey,
+              amount: r2(+l.amount),
+            });
+          }
         }
       }
     });
@@ -381,8 +636,9 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
+            disabled={Boolean(lockedCustomer && selectedCustomer && !canReceivePayment(selectedCustomer))}
             onClick={() => handleDirChange('in')}
-            className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+            className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
               dir === 'in'
                 ? 'bg-emerald-600 text-white border-emerald-600 shadow-md shadow-emerald-600/20'
                 : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
@@ -392,8 +648,9 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
           </button>
           <button
             type="button"
+            disabled={Boolean(lockedCustomer && selectedCustomer && !canMakePayment(selectedCustomer))}
             onClick={() => handleDirChange('out')}
-            className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+            className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
               dir === 'out'
                 ? 'bg-amber-600 text-white border-amber-600 shadow-md shadow-amber-600/20'
                 : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
@@ -423,11 +680,28 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         </div>
 
         {selectedCustomer && (
-          <div className="text-xs text-slate-600 bg-slate-50 p-2.5 rounded-xl border border-slate-200 flex justify-between items-center">
-            <span>
-              {selectedCustomer.name} • {t('current balance')}
-            </span>
-            <b className="font-mono text-slate-900">{fmt(custBalance(db, selectedCustomer))}</b>
+          <div className="text-xs text-slate-600 bg-slate-50 p-2.5 rounded-xl border border-slate-200 space-y-1">
+            <div className="flex justify-between items-center">
+              <span>
+                {selectedCustomer.name} • {t('current balance')}
+              </span>
+              <b className="font-mono text-slate-900">
+                {fmtWithCurrency(custBalance(db, selectedCustomer), baseCurrency)}
+              </b>
+            </div>
+            {nativePayables.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-amber-800">
+                <span className="font-semibold">{t('Foreign payables')}:</span>
+                {nativePayables.map((nb) => (
+                  <span
+                    key={nb.currency}
+                    className="px-2 py-0.5 rounded-md bg-amber-100/80 border border-amber-200 font-mono font-semibold tabular-nums"
+                  >
+                    {fmtWithCurrency(nb.foreignBalance, nb.currency)}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -450,53 +724,160 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   .filter((l) => l.id !== line.id && l.docKey && l.docKey !== 'unallocated')
                   .map((l) => l.docKey)
               );
+              const selectedDoc = availableDocsList.find((d) => d.id === line.docKey);
+              const fxTarget = selectedDoc?.intake || selectedDoc?.service;
+              const isForeignLine = Boolean(selectedDoc?.isForeign && fxTarget);
+              const rateNum = Number(line.exchangeRate);
+              const settlementPreview =
+                isForeignLine && fxTarget && +(line.foreignAmount || 0) > 0 && rateNum > 0
+                  ? computeIntakeAllocationSettlement({
+                      intake: fxTarget,
+                      baseCurrency,
+                      remainingForeignBalance: selectedDoc!.foreignBalance || 0,
+                      remainingBookedBaseBalance: selectedDoc!.balance,
+                      foreignAmount: +(line.foreignAmount || 0),
+                      paymentExchangeRate: rateNum,
+                    })
+                  : null;
 
               return (
                 <div
                   key={line.id}
-                  className="flex items-center gap-2 p-2 bg-slate-50 border border-slate-200/90 rounded-xl"
+                  className="p-2.5 bg-slate-50 border border-slate-200/90 rounded-xl space-y-2"
                 >
-                  {/* Document / Opening Balance Dropdown */}
-                  <div className="flex-1 min-w-0">
-                    <select
-                      value={line.docKey}
-                      onChange={(e) => handleLineDocChange(line.id, e.target.value)}
-                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs bg-white cursor-pointer truncate"
-                    >
-                      <option value="">{t('General / On-Account Payment')}</option>
-                      {availableDocsList
-                        .filter((d) => !otherSelectedDocKeys.has(d.id))
-                        .map((d) => (
-                          <option key={d.id} value={d.id}>
-                            {d.label}
-                          </option>
-                        ))}
-                    </select>
+                  <div className="flex items-center gap-2">
+                    {/* Document / Opening Balance Dropdown */}
+                    <div className="flex-1 min-w-0">
+                      <select
+                        value={line.docKey}
+                        onChange={(e) => handleLineDocChange(line.id, e.target.value)}
+                        className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs bg-white cursor-pointer truncate"
+                      >
+                        <option value="">{t('General / On-Account Payment')}</option>
+                        {availableDocsList
+                          .filter((d) => !otherSelectedDocKeys.has(d.id))
+                          .map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.label}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+
+                    {/* Base Amount Input (readonly-computed for foreign line, manual for base line) */}
+                    {!isForeignLine && (
+                      <div className="w-36 sm:w-44 shrink-0">
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          placeholder={t('Amount')}
+                          value={line.amount === '' ? '' : line.amount}
+                          onChange={(e) => handleLineAmountChange(line.id, e.target.value)}
+                          className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm font-semibold text-center bg-white tabular-nums"
+                        />
+                      </div>
+                    )}
+
+                    {/* Remove Line Button */}
+                    {lines.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveLine(line.id)}
+                        className="text-slate-400 hover:text-rose-600 p-1 cursor-pointer shrink-0"
+                        title={t('Remove line')}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
 
-                  {/* Amount Input (User types manually, NO auto-fill!) */}
-                  <div className="w-36 sm:w-44 shrink-0">
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      placeholder={t('Amount')}
-                      value={line.amount === '' ? '' : line.amount}
-                      onChange={(e) => handleLineAmountChange(line.id, e.target.value)}
-                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm font-semibold text-center bg-white tabular-nums"
-                    />
-                  </div>
+                  {/* Foreign Currency Payment Settlement Controls */}
+                  {isForeignLine && selectedDoc && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1.5 border-t border-slate-200/80 text-xs">
+                      <div>
+                        <div className="flex items-center justify-between mb-0.5">
+                          <label className="text-[10px] font-semibold uppercase text-slate-600">
+                            {t('Foreign Amount')} ({selectedDoc.currency})
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleForeignLineChange(line.id, {
+                                foreignAmount: String(selectedDoc.foreignBalance || 0),
+                              })
+                            }
+                            className="text-[10px] font-semibold text-blue-600 hover:underline cursor-pointer"
+                          >
+                            {t('Full')}
+                          </button>
+                        </div>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          aria-label={`${t('Foreign Amount')} (${selectedDoc.currency})`}
+                          placeholder={`0.00 ${selectedDoc.currency}`}
+                          value={line.foreignAmount === '' ? '' : line.foreignAmount}
+                          onChange={(e) =>
+                            handleForeignLineChange(line.id, { foreignAmount: e.target.value })
+                          }
+                          className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm font-semibold text-center bg-white tabular-nums"
+                        />
+                      </div>
 
-                  {/* Remove Line Button */}
-                  {lines.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveLine(line.id)}
-                      className="text-slate-400 hover:text-rose-600 p-1 cursor-pointer shrink-0"
-                      title={t('Remove line')}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                      <div>
+                        <label className="block text-[10px] font-semibold uppercase text-slate-600 mb-0.5">
+                          {t('Payment Rate')} (1 {selectedDoc.currency} = {baseCurrency})
+                        </label>
+                        <input
+                          type="number"
+                          step="0.0001"
+                          min="0.0001"
+                          aria-label={t('Payment Rate')}
+                          value={line.exchangeRate}
+                          onChange={(e) =>
+                            handleForeignLineChange(line.id, { exchangeRate: e.target.value })
+                          }
+                          placeholder={String(selectedDoc.bookingRate || 1)}
+                          className="w-full border border-blue-300 rounded-lg px-2.5 py-1.5 text-sm font-semibold text-center bg-white tabular-nums"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="text-[10px] font-semibold uppercase text-slate-600 mb-0.5">
+                          {t('Base Amount')} ({baseCurrency})
+                        </div>
+                        <div className="w-full border border-slate-200 rounded-lg px-2.5 py-1.5 text-sm font-bold text-center bg-white text-slate-900 tabular-nums">
+                          {line.amount === '' ? '0.00' : fmt(line.amount)}
+                        </div>
+                      </div>
+
+                      <div className="sm:col-span-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="text-slate-500">
+                          {t('Booking rate')}: <b className="font-mono">{selectedDoc.bookingRate}</b> •{' '}
+                          {t('Due')}:{' '}
+                          <b className="font-mono">
+                            {fmtWithCurrency(selectedDoc.foreignBalance || 0, selectedDoc.currency)}
+                          </b>
+                        </span>
+                        {settlementPreview && Math.abs(settlementPreview.fxDiff) > 0.005 ? (
+                          <span
+                            className={`px-2 py-0.5 rounded-md font-semibold tabular-nums ${
+                              settlementPreview.fxDiff > 0
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'bg-emerald-100 text-emerald-800'
+                            }`}
+                          >
+                            {settlementPreview.fxDiff > 0
+                              ? `${t('Foreign Exchange Loss')}: +${fmtWithCurrency(settlementPreview.fxDiff, baseCurrency)}`
+                              : `${t('Foreign Exchange Gain')}: ${fmtWithCurrency(Math.abs(settlementPreview.fxDiff), baseCurrency)}`}
+                          </span>
+                        ) : settlementPreview ? (
+                          <span className="text-slate-500">{t('No FX gain/loss')}</span>
+                        ) : null}
+                      </div>
+                    </div>
                   )}
                 </div>
               );
@@ -551,21 +932,35 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
             <>
               <div className="flex justify-between items-center text-xs text-slate-600">
                 <span>{t('Subtotal')}</span>
-                <span className="font-mono font-medium">{fmt(grossAllocated)}</span>
+                <span className="font-mono font-medium">{fmtWithCurrency(grossAllocated, baseCurrency)}</span>
               </div>
               <div className="flex justify-between items-center text-xs text-rose-600">
                 <span>{t('Settlement discount')}</span>
-                <span className="font-mono font-medium">- {fmt(dsc)}</span>
+                <span className="font-mono font-medium">- {fmtWithCurrency(dsc, baseCurrency)}</span>
               </div>
               <div className="border-t border-slate-300 my-1" />
             </>
+          )}
+          {Math.abs(totalFxDiff) > 0.005 && (
+            <div
+              className={`flex justify-between items-center text-xs font-semibold ${
+                totalFxDiff > 0 ? 'text-rose-700' : 'text-emerald-700'
+              }`}
+            >
+              <span>
+                {totalFxDiff > 0 ? t('Foreign Exchange Loss') : t('Foreign Exchange Gain')}
+              </span>
+              <span className="font-mono">
+                {totalFxDiff > 0 ? '+' : '-'} {fmtWithCurrency(Math.abs(totalFxDiff), baseCurrency)}
+              </span>
+            </div>
           )}
           <div className="flex justify-between items-center">
             <span className="text-xs font-bold text-slate-800 uppercase">
               {t('Total Payment')}
             </span>
             <span className="text-base font-extrabold text-slate-900 font-mono">
-              {fmt(netPayment)}
+              {fmtWithCurrency(netPayment, baseCurrency)}
             </span>
           </div>
         </div>

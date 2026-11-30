@@ -1,30 +1,56 @@
 import type { DatabaseSchema, StockBatch } from '../types/index.ts';
 import { r2, uid } from './formatters.ts';
+import { resolveBaseCurrency } from './currency.ts';
+import { getLandedUnitCostForIntakeItem, r4 } from './landedCost.ts';
 
 export function simulateStock(db: DatabaseSchema): StockBatch[] {
   const st: StockBatch[] = [];
-  const findRow = (itemId: string, branchId: string, batchNo?: string, expiry?: string) =>
+  const baseCurrency = resolveBaseCurrency(db);
+
+  const findRow = (
+    itemId: string,
+    branchId: string,
+    batchNo?: string,
+    expiry?: string,
+    cost?: number,
+    arrivalId?: string,
+    intakeId?: string
+  ) =>
     st.find(
       (s) =>
         s.itemId === itemId &&
         s.branchId === branchId &&
         (s.batchNo || '') === (batchNo || '') &&
-        (s.expiry || '') === (expiry || '')
+        (s.expiry || '') === (expiry || '') &&
+        (s.arrivalId || '') === (arrivalId || '') &&
+        (s.intakeId || '') === (intakeId || '') &&
+        (cost === undefined || Math.abs(r4(s.cost) - r4(cost)) < 0.0001)
     );
+
   const add = (
     itemId: string,
     branchId: string,
     batchNo: string | undefined,
     expiry: string | undefined,
     qty: number,
-    cost: number
+    cost: number,
+    meta?: { arrivalId?: string; intakeId?: string }
   ) => {
     qty = r2(qty);
     if (qty <= 0 || !itemId) return;
-    const f = findRow(itemId, branchId, batchNo, expiry);
+    const cleanCost = r4(cost);
+    const f = findRow(
+      itemId,
+      branchId,
+      batchNo,
+      expiry,
+      cleanCost,
+      meta?.arrivalId,
+      meta?.intakeId
+    );
     if (f) {
       f.qty = r2(f.qty + qty);
-      f.cost = r2(cost);
+      f.cost = cleanCost;
     } else {
       st.push({
         id: uid(),
@@ -33,15 +59,27 @@ export function simulateStock(db: DatabaseSchema): StockBatch[] {
         batchNo: batchNo || '',
         expiry: expiry || '',
         qty,
-        cost: r2(cost),
+        cost: cleanCost,
+        ...(meta?.arrivalId ? { arrivalId: meta.arrivalId } : {}),
+        ...(meta?.intakeId ? { intakeId: meta.intakeId } : {}),
       });
     }
   };
-  const takeBatch = (itemId: string, branchId: string, batchNo: string | undefined, qty: number): number => {
+
+  const takeBatch = (
+    itemId: string,
+    branchId: string,
+    batchNo: string | undefined,
+    qty: number,
+    arrivalId?: string,
+    intakeId?: string
+  ): number => {
     const f = st.find(
       (s) =>
         s.itemId === itemId &&
         s.branchId === branchId &&
+        (!arrivalId || s.arrivalId === arrivalId) &&
+        (!intakeId || s.intakeId === intakeId) &&
         (s.batchNo || '') === (batchNo || '') &&
         s.qty > 0
     );
@@ -50,6 +88,7 @@ export function simulateStock(db: DatabaseSchema): StockBatch[] {
     f.qty = r2(f.qty - t);
     return r2(r2(qty) - t);
   };
+
   const takeFEFO = (itemId: string, branchId: string, qty: number): number => {
     let left = r2(qty);
     const pool = st
@@ -73,8 +112,26 @@ export function simulateStock(db: DatabaseSchema): StockBatch[] {
   (db.arrivals || []).forEach((a) =>
     events.push({
       date: a.date,
-      fn: () =>
-        a.lines.forEach((l) => add(l.itemId, a.branchId, l.batchNo, l.expiry, l.qty, l.cost)),
+      fn: () => {
+        const linkedIntake = a.intakeId
+          ? (db.intakes || []).find((i) => i.id === a.intakeId)
+          : undefined;
+        a.lines.forEach((l) => {
+          const lineCost = linkedIntake
+            ? getLandedUnitCostForIntakeItem(
+                linkedIntake,
+                l.itemId,
+                db.intakes || [],
+                db.serviceReceipts || [],
+                baseCurrency
+              )
+            : l.cost;
+          add(l.itemId, a.branchId, l.batchNo, l.expiry, l.qty, lineCost, {
+            arrivalId: a.id,
+            ...(a.intakeId ? { intakeId: a.intakeId } : {}),
+          });
+        });
+      },
     })
   );
 
@@ -83,7 +140,10 @@ export function simulateStock(db: DatabaseSchema): StockBatch[] {
       date: x.date,
       fn: () =>
         x.lines.forEach((l) => {
-          let rem = takeBatch(l.itemId, x.branchId, l.batchNo, l.qty);
+          let rem = takeBatch(l.itemId, x.branchId, l.batchNo, l.qty, l.arrivalId, l.intakeId);
+          if (rem > 0 && (l.arrivalId || l.intakeId)) {
+            rem = takeBatch(l.itemId, x.branchId, l.batchNo, rem);
+          }
           if (rem > 0) rem = takeFEFO(l.itemId, x.branchId, rem);
         }),
     })
@@ -106,7 +166,10 @@ export function simulateStock(db: DatabaseSchema): StockBatch[] {
       date: t.date,
       fn: () =>
         t.lines.forEach((l) => {
-          let rem = takeBatch(l.itemId, t.fromBranchId, l.batchNo, l.qty);
+          let rem = takeBatch(l.itemId, t.fromBranchId, l.batchNo, l.qty, l.arrivalId, l.intakeId);
+          if (rem > 0 && (l.arrivalId || l.intakeId)) {
+            rem = takeBatch(l.itemId, t.fromBranchId, l.batchNo, rem);
+          }
           if (rem > 0) rem = takeFEFO(l.itemId, t.fromBranchId, rem);
         }),
     });
@@ -114,7 +177,12 @@ export function simulateStock(db: DatabaseSchema): StockBatch[] {
       events.push({
         date: t.receivedDate || t.date,
         fn: () =>
-          t.lines.forEach((l) => add(l.itemId, t.toBranchId, l.batchNo, l.expiry, l.qty, l.cost)),
+          t.lines.forEach((l) =>
+            add(l.itemId, t.toBranchId, l.batchNo, l.expiry, l.qty, l.cost, {
+              ...(l.arrivalId ? { arrivalId: l.arrivalId } : {}),
+              ...(l.intakeId ? { intakeId: l.intakeId } : {}),
+            })
+          ),
       });
     }
   });
@@ -127,7 +195,10 @@ export function simulateStock(db: DatabaseSchema): StockBatch[] {
         fn: () =>
           x.lines.forEach((l) => {
             if (!l.itemId) return;
-            let rem = takeBatch(l.itemId, x.branchId, l.batchNo, l.qty);
+            let rem = takeBatch(l.itemId, x.branchId, l.batchNo, l.qty, l.arrivalId, l.intakeId);
+            if (rem > 0 && (l.arrivalId || l.intakeId)) {
+              rem = takeBatch(l.itemId, x.branchId, l.batchNo, rem);
+            }
             if (rem > 0) rem = takeFEFO(l.itemId, x.branchId, rem);
           }),
       })

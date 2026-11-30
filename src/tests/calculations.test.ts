@@ -18,6 +18,7 @@ import {
   returnSlipFulfilledQty,
   returnSlipFulfillPct,
   calcBarterSummary,
+  computeTrialBalance,
 } from '../utils/calculations.ts';
 import { parseGS1 } from '../utils/gs1Parser.ts';
 import { emptyData } from '../data/seedData.ts';
@@ -670,5 +671,153 @@ describe('Arrival Notes Management & Editing', () => {
     assert.strictEqual(db.arrivals[0].lines[1].expiry, '2027-12-31');
   });
 });
+
+describe('Net Trial Balance', () => {
+  test('nets each account so no account appears on both Debit and Credit sides, and omits settled zero accounts', () => {
+    const db: DatabaseSchema = emptyData();
+    db.accounts.push({
+      id: 'acc-cash',
+      name: 'Main Cashbox',
+      type: 'cashbox',
+      branchId: 'b1',
+      opening: 0,
+    });
+    db.customers.push(
+      {
+        id: 'prov-1',
+        name: 'Supplier Co',
+        phone: '',
+        address: '',
+        openingBalance: 0,
+        isProvider: true,
+      },
+      {
+        id: 'cust-1',
+        name: 'Retail Buyer',
+        phone: '',
+        address: '',
+        openingBalance: 0,
+        isProvider: false,
+      }
+    );
+    db.items.push({
+      id: 'item-1',
+      sku: 'ITM-1',
+      name: 'Item 1',
+      company: 'Co',
+      group: 'General',
+      cost: 100,
+      price: 200,
+      reorder: 0,
+      barcode: '',
+      note: '',
+      batch: false,
+    });
+
+    // 1. Purchase 121,500,000 on credit -> Dr Inventory 121.5M, Cr Accounts Payable 121.5M
+    db.intakes.push({
+      id: 'int-1',
+      no: 'PUR-1',
+      date: '2026-11-01',
+      providerId: 'prov-1',
+      branchId: 'b1',
+      lines: [{ itemId: 'item-1', qty: 1215000, cost: 100 }],
+      total: 121500000,
+    });
+
+    // 2. Sale 40,000,000 on credit -> Dr Accounts Receivable 40M, Cr Sales Revenue 40M
+    db.invoices.push({
+      id: 'inv-1',
+      no: 'INV-1',
+      date: '2026-11-02',
+      customerId: 'cust-1',
+      branchId: 'b1',
+      lines: [{ itemId: 'item-1', qty: 200000, price: 200, discType: 'amt', discVal: 0 }],
+      orderDiscType: 'amt',
+      orderDiscVal: 0,
+      sub: 40000000,
+      discAmt: 0,
+      tax: 0,
+      total: 40000000,
+    });
+
+    // 3. Customer pays full 40,000,000 -> Dr Cash 40M, Cr Accounts Receivable 40M (AR nets to 0!)
+    db.payments.push({
+      id: 'pay-in-1',
+      no: 'PAY-1',
+      date: '2026-11-03',
+      customerId: 'cust-1',
+      accountId: 'acc-cash',
+      amount: 40000000,
+      disc: 0,
+      dir: 'in',
+      method: 'cash',
+      allocs: [{ docId: 'inv-1', type: 'invoice', amount: 40000000 }],
+    });
+
+    const tb1 = computeTrialBalance(db, '2026-11-01', '2026-11-30');
+    // Every account must have either dr === 0 or cr === 0
+    for (const r of tb1.rows) {
+      assert.ok(r.dr === 0 || r.cr === 0, `Account ${r.acct} has both dr=${r.dr} and cr=${r.cr}`);
+    }
+    // Fully settled Accounts Receivable should be omitted
+    assert.strictEqual(tb1.rows.find((r) => r.acct === 'Accounts Receivable'), undefined);
+    assert.deepStrictEqual(tb1.rows.find((r) => r.acct === 'Accounts Payable'), {
+      acct: 'Accounts Payable',
+      dr: 0,
+      cr: 121500000,
+    });
+    assert.deepStrictEqual(tb1.rows.find((r) => r.acct === 'Cash'), {
+      acct: 'Cash',
+      dr: 40000000,
+      cr: 0,
+    });
+    assert.deepStrictEqual(tb1.rows.find((r) => r.acct === 'Inventory'), {
+      acct: 'Inventory',
+      dr: 121500000,
+      cr: 0,
+    });
+    assert.deepStrictEqual(tb1.rows.find((r) => r.acct === 'Sales Revenue'), {
+      acct: 'Sales Revenue',
+      dr: 0,
+      cr: 40000000,
+    });
+    assert.strictEqual(tb1.totals.dr, 161500000);
+    assert.strictEqual(tb1.totals.cr, 161500000);
+
+    // 4. Partial payment of 21,500,000 to supplier -> Dr AP 21.5M, Cr Cash 21.5M
+    db.payments.push({
+      id: 'pay-out-1',
+      no: 'PAY-2',
+      date: '2026-11-04',
+      customerId: 'prov-1',
+      accountId: 'acc-cash',
+      amount: 21500000,
+      disc: 0,
+      dir: 'out',
+      method: 'cash',
+      allocs: [{ docId: 'int-1', type: 'intake', amount: 21500000 }],
+    });
+
+    const tb2 = computeTrialBalance(db, '2026-11-01', '2026-11-30');
+    for (const r of tb2.rows) {
+      assert.ok(r.dr === 0 || r.cr === 0, `Account ${r.acct} has both dr=${r.dr} and cr=${r.cr}`);
+    }
+    assert.deepStrictEqual(tb2.rows.find((r) => r.acct === 'Accounts Payable'), {
+      acct: 'Accounts Payable',
+      dr: 0,
+      cr: 100000000,
+    });
+    assert.deepStrictEqual(tb2.rows.find((r) => r.acct === 'Cash'), {
+      acct: 'Cash',
+      dr: 18500000,
+      cr: 0,
+    });
+    assert.strictEqual(tb2.totals.dr, 140000000);
+    assert.strictEqual(tb2.totals.cr, 140000000);
+    assert.strictEqual(tb2.rows.find((r) => r.acct === 'Opening Balance Difference'), undefined);
+  });
+});
+
 
 

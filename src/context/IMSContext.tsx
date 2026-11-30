@@ -7,6 +7,7 @@ import type {
   ReturnSlip,
   ReturnInvoice,
   Intake,
+  ServiceReceipt,
   Arrival,
   Payment,
   CheckDoc,
@@ -34,6 +35,14 @@ import {
 } from '../utils/sessionAuth';
 import { tx } from '../utils/translations';
 import { returnSlipRemaining } from '../utils/calculations';
+import { resolveBaseCurrency } from '../utils/currency';
+import {
+  r4,
+  allocateServiceReceipt,
+  recalculateLandedCostsForIntakes,
+} from '../utils/landedCost';
+import { normalizeCustomerAccount } from '../utils/accountRoles';
+import { validateTrackingLine, validateTrackingLines } from '../utils/tracking';
 import {
   canDelete as checkCanDelete,
   canEdit as checkCanEdit,
@@ -105,6 +114,7 @@ function migrateDb(rawDb: any, recomputeStocks = false): DatabaseSchema {
     ...rawDb,
   };
   if (!Array.isArray(db.arrivals)) db.arrivals = [];
+  if (!Array.isArray(db.serviceReceipts)) db.serviceReceipts = [];
   if (!db.settings) db.settings = { ...base.settings };
   else {
     db.settings = { ...base.settings, ...db.settings };
@@ -198,6 +208,7 @@ function migrateDb(rawDb: any, recomputeStocks = false): DatabaseSchema {
     if (!('MTR' in db.counters[bid])) db.counters[bid].MTR = 1000;
     if (!('EXP' in db.counters[bid])) db.counters[bid].EXP = 1000;
     if (!('ARR' in db.counters[bid])) db.counters[bid].ARR = 1000;
+    if (!('SRV' in db.counters[bid])) db.counters[bid].SRV = 1000;
   }
 
   // Only normalize passwords away when loading into client state
@@ -209,6 +220,8 @@ function migrateDb(rawDb: any, recomputeStocks = false): DatabaseSchema {
     branchIds: Array.isArray(u.branchIds) ? u.branchIds : [],
     perms: u.perms && typeof u.perms === 'object' ? u.perms : {},
   }));
+
+  db.customers = (db.customers || []).map((c: any) => normalizeCustomerAccount(c));
 
   if (recomputeStocks) {
     const v39 = (db.invoices || []).find((x: any) => x.no === 'INV-BR2-1011' || x.id === 'v39');
@@ -306,20 +319,42 @@ interface IMSContextType {
   nextNo: (branchId: string | null | undefined, type: string) => string;
   stockOf: (itemId: string | null | undefined, branchId?: string | null) => number;
   stocksOf: (itemId: string | null | undefined, branchId?: string | null) => StockBatch[];
-  addStock: (itemId: string, branchId: string, batchNo: string | undefined, expiry: string | undefined, qty: number, cost?: number) => void;
-  takeStock: (stockId: string, qty: number) => { ok: boolean; msg?: string; itemId?: string; batchNo?: string; expiry?: string; cost?: number };
+  addStock: (
+    itemId: string,
+    branchId: string,
+    batchNo: string | undefined,
+    expiry: string | undefined,
+    qty: number,
+    cost?: number,
+    meta?: { arrivalId?: string; intakeId?: string }
+  ) => void;
+  takeStock: (
+    stockId: string,
+    qty: number
+  ) => {
+    ok: boolean;
+    msg?: string;
+    itemId?: string;
+    batchNo?: string;
+    expiry?: string;
+    cost?: number;
+    arrivalId?: string;
+    intakeId?: string;
+  };
   takeFEFO: (itemId: string, branchId: string, qty: number) => { ok: boolean; msg?: string; taken?: { qty: number; batchNo?: string; expiry?: string }[] };
   subtractStock: (itemId: string, branchId: string, batchNo: string | undefined, expiry: string | undefined, qty: number) => void;
   saveInvoice: (invoice: Invoice) => { ok: boolean; error?: string };
   deleteInvoice: (invoice: Invoice) => void;
   saveDelivery: (delivery: Delivery) => { ok: boolean; error?: string };
   deleteDelivery: (delivery: Delivery) => void;
-  saveReturnSlip: (slip: ReturnSlip) => void;
+  saveReturnSlip: (slip: ReturnSlip) => { ok: boolean; error?: string };
   deleteReturnSlip: (slip: ReturnSlip) => void;
   saveReturnInvoice: (creditNote: ReturnInvoice) => void;
   deleteReturnInvoice: (creditNote: ReturnInvoice) => void;
   saveIntake: (intake: Intake) => { ok: boolean; error?: string };
   deleteIntake: (intake: Intake) => { ok: boolean; error?: string };
+  saveServiceReceipt: (srv: ServiceReceipt) => { ok: boolean; error?: string };
+  deleteServiceReceipt: (srv: ServiceReceipt) => { ok: boolean; error?: string };
   saveArrival: (arrival: Arrival) => { ok: boolean; error?: string };
   deleteArrival: (arrival: Arrival) => void;
   confirmPayment: (payment: Payment) => void;
@@ -1015,6 +1050,7 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               PAY: 1000,
               MTR: 1000,
               EXP: 1000,
+              SRV: 1000,
             };
         baseCounter[type] = Math.max(nextNum, (baseCounter[type] || 1000) + 1);
         counters[activeBid] = baseCounter;
@@ -1055,24 +1091,30 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       batchNo: string | undefined,
       expiry: string | undefined,
       qty: number,
-      cost?: number
+      cost?: number,
+      meta?: { arrivalId?: string; intakeId?: string }
     ) => {
       const roundedQty = r2(qty);
       if (!itemId || roundedQty <= 0) return;
+      const targetArrivalId = meta?.arrivalId || '';
+      const targetIntakeId = meta?.intakeId || '';
       setDb((prev) => {
         const idx = prev.stocks.findIndex(
           (s) =>
             s.itemId === itemId &&
             s.branchId === bId &&
             (s.batchNo || '') === (batchNo || '') &&
-            (s.expiry || '') === (expiry || '')
+            (s.expiry || '') === (expiry || '') &&
+            (s.arrivalId || '') === targetArrivalId &&
+            (s.intakeId || '') === targetIntakeId &&
+            (cost === undefined || Math.abs(r4(s.cost) - r4(cost)) < 0.0001)
         );
         if (idx > -1) {
           const existing = prev.stocks[idx];
           const updated = {
             ...existing,
             qty: r2(existing.qty + roundedQty),
-            ...(cost != null ? { cost: r2(cost) } : {}),
+            ...(cost != null ? { cost: r4(cost) } : {}),
           };
           const stocks = [...prev.stocks];
           stocks[idx] = updated;
@@ -1089,7 +1131,9 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               batchNo: batchNo || '',
               expiry: expiry || '',
               qty: roundedQty,
-              cost: r2(cost || 0),
+              cost: r4(cost || 0),
+              ...(targetArrivalId ? { arrivalId: targetArrivalId } : {}),
+              ...(targetIntakeId ? { intakeId: targetIntakeId } : {}),
             },
           ],
         };
@@ -1103,7 +1147,15 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       stockId: string,
       qty: number
     ):
-      | { ok: true; itemId: string; batchNo: string; expiry: string; cost: number }
+      | {
+          ok: true;
+          itemId: string;
+          batchNo: string;
+          expiry: string;
+          cost: number;
+          arrivalId?: string;
+          intakeId?: string;
+        }
       | { ok: false; msg: string } => {
       const s = db.stocks.find((x) => x.id === stockId);
       if (!s) return { ok: false as const, msg: 'Batch not found' };
@@ -1114,7 +1166,14 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           msg: `Insufficient stock in batch ${s.batchNo || '(no batch)'}   available ${s.qty}`,
         };
       }
-      const info = { itemId: s.itemId, batchNo: s.batchNo, expiry: s.expiry, cost: s.cost };
+      const info = {
+        itemId: s.itemId,
+        batchNo: s.batchNo,
+        expiry: s.expiry,
+        cost: s.cost,
+        ...(s.arrivalId ? { arrivalId: s.arrivalId } : {}),
+        ...(s.intakeId ? { intakeId: s.intakeId } : {}),
+      };
       setDb((prev) => {
         let stocks = prev.stocks.map((item) => (item.id === stockId ? { ...item, qty: r2(item.qty - rounded) } : item));
         stocks = stocks.filter((item) => item.qty > 0.0049);
@@ -1270,7 +1329,10 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 s.itemId === l.itemId &&
                 s.branchId === d.branchId &&
                 (s.batchNo || '') === (l.batchNo || '') &&
-                (s.expiry || '') === (l.expiry || '')
+                (s.expiry || '') === (l.expiry || '') &&
+                (s.arrivalId || '') === (l.arrivalId || '') &&
+                (s.intakeId || '') === (l.intakeId || '') &&
+                Math.abs(r4(s.cost) - r4(l.cost || 0)) < 0.0001
             );
             if (f) f.qty = r2(f.qty + l.qty);
             else {
@@ -1281,7 +1343,9 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 batchNo: l.batchNo || '',
                 expiry: l.expiry || '',
                 qty: l.qty,
-                cost: l.cost || 0,
+                cost: r4(l.cost || 0),
+                ...(l.arrivalId ? { arrivalId: l.arrivalId } : {}),
+                ...(l.intakeId ? { intakeId: l.intakeId } : {}),
               });
             }
           });
@@ -1349,7 +1413,11 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             (s) =>
               s.itemId === l.itemId &&
               s.branchId === del.branchId &&
-              (s.batchNo || '') === (l.batchNo || '')
+              (s.batchNo || '') === (l.batchNo || '') &&
+              (s.expiry || '') === (l.expiry || '') &&
+              (s.arrivalId || '') === (l.arrivalId || '') &&
+              (s.intakeId || '') === (l.intakeId || '') &&
+              Math.abs(r4(s.cost) - r4(l.cost || 0)) < 0.0001
           );
           if (f) f.qty = r2(f.qty + l.qty);
           else {
@@ -1360,7 +1428,9 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               batchNo: l.batchNo || '',
               expiry: l.expiry || '',
               qty: l.qty,
-              cost: l.cost || 0,
+              cost: r4(l.cost || 0),
+              ...(l.arrivalId ? { arrivalId: l.arrivalId } : {}),
+              ...(l.intakeId ? { intakeId: l.intakeId } : {}),
             });
           }
         });
@@ -1379,7 +1449,12 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const isExisting = db.returnSlips.some((x) => x.id === slip.id);
       if (isExisting && !checkCanEdit(sessionUser, 'returns')) {
         toastMsg('Permission denied: You do not have permission to edit return slips.', 'error');
-        return;
+        return { ok: false, error: 'Permission denied: You do not have permission to edit return slips.' };
+      }
+      const trackCheck = validateTrackingLines(db.settings, db.items, slip.lines, t);
+      if (!trackCheck.ok) {
+        toastMsg(trackCheck.message, 'error');
+        return { ok: false, error: trackCheck.message };
       }
       setDb((prev) => {
         const returnSlips = [...prev.returnSlips];
@@ -1394,8 +1469,9 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { ...prev, returnSlips };
       });
       toastMsg(`Return slip ${slip.no} saved`);
+      return { ok: true };
     },
-    [db.returnSlips, audit, toastMsg, sessionUser]
+    [db.returnSlips, db.settings, db.items, t, audit, toastMsg, sessionUser]
   );
 
   const deleteReturnSlip = useCallback(
@@ -1526,12 +1602,29 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const existingIdx = intakes.findIndex((x) => x.id === intake.id);
         if (existingIdx > -1) {
           intakes[existingIdx] = intake;
-          audit('Buying receipt updated', intake.no);
+          audit(
+            'Buying receipt updated',
+            intake.currency
+              ? `${intake.no}   ${intake.foreignTotal ?? intake.total} ${intake.currency} @ ${intake.exchangeRate ?? 1} (= ${intake.total})`
+              : intake.no
+          );
         } else {
           intakes.push(intake);
-          audit('Buying receipt created', `${intake.no}   ${intake.total}   on the way`);
+          audit(
+            'Buying receipt created',
+            intake.currency
+              ? `${intake.no}   ${intake.foreignTotal ?? intake.total} ${intake.currency} @ ${intake.exchangeRate ?? 1} (= ${intake.total})   on the way`
+              : `${intake.no}   ${intake.total}   on the way`
+          );
         }
-        return { ...prev, intakes };
+        let nextDb: DatabaseSchema = { ...prev, intakes };
+        const hasLinkedSrvs = (prev.serviceReceipts || []).some((sr) =>
+          (sr.intakeIds || []).includes(intake.id)
+        );
+        if (isExisting && hasLinkedSrvs) {
+          nextDb = recalculateLandedCostsForIntakes(nextDb, [intake.id]).db;
+        }
+        return nextDb;
       });
       toastMsg(`Receipt ${intake.no} saved   items on the way, payable recorded`);
       return { ok: true };
@@ -1553,13 +1646,118 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           allocs: (p.allocs || []).filter((a) => !(a.type === 'intake' && a.docId === intake.id)),
         }));
         const intakes = prev.intakes.filter((x) => x.id !== intake.id);
+        const remainingAffectedIntakeIds = new Set<string>();
+        const serviceReceipts = (prev.serviceReceipts || []).map((sr) => {
+          if (!(sr.intakeIds || []).includes(intake.id)) return sr;
+          const nextIds = (sr.intakeIds || []).filter((id) => id !== intake.id);
+          nextIds.forEach((id) => remainingAffectedIntakeIds.add(id));
+          return { ...sr, intakeIds: nextIds };
+        });
+        let nextDb: DatabaseSchema = { ...prev, intakes, payments, serviceReceipts };
+        if (remainingAffectedIntakeIds.size > 0) {
+          nextDb = recalculateLandedCostsForIntakes(
+            nextDb,
+            Array.from(remainingAffectedIntakeIds)
+          ).db;
+        }
         audit('Buying receipt deleted', intake.no);
-        return { ...prev, intakes, payments };
+        return nextDb;
       });
       toastMsg('Buying receipt deleted');
       return { ok: true };
     },
     [db.arrivals, audit, toastMsg, sessionUser]
+  );
+
+  // Service / Shipping Receipts
+  const saveServiceReceipt = useCallback(
+    (srv: ServiceReceipt): { ok: boolean; error?: string } => {
+      const isExisting = (db.serviceReceipts || []).some((x) => x.id === srv.id);
+      if (isExisting && !checkCanEdit(sessionUser, 'buying')) {
+        return { ok: false, error: 'Permission denied: You do not have permission to edit service receipts.' };
+      }
+      setDb((prev) => {
+        const prevList = prev.serviceReceipts || [];
+        const oldSrv = prevList.find((x) => x.id === srv.id);
+        const baseCur = resolveBaseCurrency(prev);
+        const previousAllocatedByIntake = oldSrv
+          ? allocateServiceReceipt(oldSrv, prev.intakes || [], baseCur).byIntakeTotal
+          : undefined;
+
+        const serviceReceipts = oldSrv
+          ? prevList.map((x) => (x.id === srv.id ? srv : x))
+          : [...prevList, srv];
+
+        const affectedIntakeIds = Array.from(
+          new Set([...(oldSrv?.intakeIds || []), ...(srv.intakeIds || [])].filter(Boolean))
+        );
+
+        let nextDb: DatabaseSchema = { ...prev, serviceReceipts };
+        if (affectedIntakeIds.length > 0) {
+          const prop = recalculateLandedCostsForIntakes(nextDb, affectedIntakeIds, {
+            serviceReceiptId: srv.id,
+            serviceReceiptNo: srv.no,
+            previousAllocatedByIntake,
+          });
+          nextDb = prop.db;
+          prop.lateNoticesAdded.forEach(({ intakeId, notice }) => {
+            const targetIntake = (nextDb.intakes || []).find((i) => i.id === intakeId);
+            audit(
+              'Late shipping cost applied',
+              `${srv.no} -> ${targetIntake?.no || intakeId}: ${notice.message}`
+            );
+          });
+        }
+
+        audit(
+          oldSrv ? 'Service receipt updated' : 'Service receipt created',
+          srv.currency
+            ? `${srv.no}   ${srv.foreignTotal ?? srv.total} ${srv.currency} @ ${srv.exchangeRate ?? 1} (= ${srv.total})`
+            : `${srv.no}   ${srv.total}`
+        );
+        return nextDb;
+      });
+      toastMsg(`Service receipt ${srv.no} saved`);
+      return { ok: true };
+    },
+    [db.serviceReceipts, audit, toastMsg, sessionUser]
+  );
+
+  const deleteServiceReceipt = useCallback(
+    (srv: ServiceReceipt): { ok: boolean; error?: string } => {
+      if (!checkCanDelete(sessionUser, 'buying')) {
+        return { ok: false, error: 'Permission denied: You do not have permission to delete service receipts.' };
+      }
+      setDb((prev) => {
+        const baseCur = resolveBaseCurrency(prev);
+        const previousAllocatedByIntake = allocateServiceReceipt(
+          srv,
+          prev.intakes || [],
+          baseCur
+        ).byIntakeTotal;
+        const serviceReceipts = (prev.serviceReceipts || []).filter((x) => x.id !== srv.id);
+        const payments = prev.payments.map((p) => ({
+          ...p,
+          allocs: (p.allocs || []).filter((a) => !(a.type === 'service' && a.docId === srv.id)),
+        }));
+        let nextDb: DatabaseSchema = { ...prev, serviceReceipts, payments };
+        const affectedIntakeIds = Array.from(new Set((srv.intakeIds || []).filter(Boolean)));
+        if (affectedIntakeIds.length > 0) {
+          const prop = recalculateLandedCostsForIntakes(nextDb, affectedIntakeIds, {
+            serviceReceiptId: srv.id,
+            serviceReceiptNo: srv.no,
+            isDelete: true,
+            previousAllocatedByIntake,
+          });
+          nextDb = prop.db;
+        }
+        audit('Service receipt deleted', srv.no);
+        return nextDb;
+      });
+      toastMsg('Service receipt deleted');
+      return { ok: true };
+    },
+    [audit, toastMsg, sessionUser]
   );
 
   // Arrivals
@@ -1569,6 +1767,11 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (isExisting && !checkCanEdit(sessionUser, 'buying')) {
         toastMsg('Permission denied: You do not have permission to edit arrival notes.', 'error');
         return { ok: false, error: 'Permission denied: You do not have permission to edit arrival notes.' };
+      }
+      const trackCheck = validateTrackingLines(db.settings, db.items, arrival.lines, t);
+      if (!trackCheck.ok) {
+        toastMsg(trackCheck.message, 'error');
+        return { ok: false, error: trackCheck.message };
       }
 
       setDb((prev) => {
@@ -1581,13 +1784,23 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         if (oldArrival) {
           oldArrival.lines.forEach((l) => {
-            const f = stocks.find(
-              (s) =>
-                s.itemId === l.itemId &&
-                s.branchId === oldArrival.branchId &&
-                (s.batchNo || '') === (l.batchNo || '') &&
-                (s.expiry || '') === (l.expiry || '')
-            );
+            const f =
+              stocks.find(
+                (s) =>
+                  s.arrivalId === oldArrival.id &&
+                  s.itemId === l.itemId &&
+                  s.branchId === oldArrival.branchId &&
+                  (s.batchNo || '') === (l.batchNo || '') &&
+                  (s.expiry || '') === (l.expiry || '')
+              ) ||
+              stocks.find(
+                (s) =>
+                  !s.arrivalId &&
+                  s.itemId === l.itemId &&
+                  s.branchId === oldArrival.branchId &&
+                  (s.batchNo || '') === (l.batchNo || '') &&
+                  (s.expiry || '') === (l.expiry || '')
+              );
             if (f) {
               f.qty = r2(f.qty - l.qty);
             }
@@ -1597,6 +1810,7 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         arrival.lines.forEach((l) => {
           const f = stocks.find(
             (s) =>
+              s.arrivalId === arrival.id &&
               s.itemId === l.itemId &&
               s.branchId === arrival.branchId &&
               (s.batchNo || '') === (l.batchNo || '') &&
@@ -1604,7 +1818,8 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           );
           if (f) {
             f.qty = r2(f.qty + l.qty);
-            if (l.cost !== undefined) f.cost = r2(l.cost);
+            if (l.cost !== undefined) f.cost = r4(l.cost);
+            if (arrival.intakeId && !f.intakeId) f.intakeId = arrival.intakeId;
           } else {
             stocks.push({
               id: uid(),
@@ -1613,13 +1828,15 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               batchNo: l.batchNo || '',
               expiry: l.expiry || '',
               qty: l.qty,
-              cost: r2(l.cost),
+              cost: r4(l.cost),
+              arrivalId: arrival.id,
+              ...(arrival.intakeId ? { intakeId: arrival.intakeId } : {}),
             });
           }
           if (l.cost !== undefined) {
             const itIdx = items.findIndex((i) => i.id === l.itemId);
             if (itIdx > -1) {
-              items[itIdx] = { ...items[itIdx], cost: l.cost };
+              items[itIdx] = { ...items[itIdx], cost: r4(l.cost) };
             }
           }
         });
@@ -1637,7 +1854,7 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       toastMsg(isExisting ? `Arrival ${arrival.no} updated` : `Arrival ${arrival.no} saved   stock added`);
       return { ok: true };
     },
-    [db.arrivals, audit, toastMsg, sessionUser]
+    [db.arrivals, db.settings, db.items, t, audit, toastMsg, sessionUser]
   );
 
   const deleteArrival = useCallback(
@@ -1651,13 +1868,23 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const arrivals = prev.arrivals.filter((x) => x.id !== arrival.id);
         const stocks = prev.stocks.map((s) => ({ ...s }));
         arrival.lines.forEach((l) => {
-          const f = stocks.find(
-            (s) =>
-              s.itemId === l.itemId &&
-              s.branchId === arrival.branchId &&
-              (s.batchNo || '') === (l.batchNo || '') &&
-              (s.expiry || '') === (l.expiry || '')
-          );
+          const f =
+            stocks.find(
+              (s) =>
+                s.arrivalId === arrival.id &&
+                s.itemId === l.itemId &&
+                s.branchId === arrival.branchId &&
+                (s.batchNo || '') === (l.batchNo || '') &&
+                (s.expiry || '') === (l.expiry || '')
+            ) ||
+            stocks.find(
+              (s) =>
+                !s.arrivalId &&
+                s.itemId === l.itemId &&
+                s.branchId === arrival.branchId &&
+                (s.batchNo || '') === (l.batchNo || '') &&
+                (s.expiry || '') === (l.expiry || '')
+            );
           if (f) f.qty = r2(f.qty - l.qty);
         });
         audit('Arrival deleted', `${arrival.no}   stock removed`);
@@ -1715,6 +1942,11 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (isExisting && !checkCanEdit(sessionUser, 'barter')) {
         return { ok: false, error: 'Permission denied: You do not have permission to edit barter exchanges.' };
       }
+      const trackCheck = validateTrackingLines(db.settings, db.items, barter.recvLines, t);
+      if (!trackCheck.ok) {
+        toastMsg(trackCheck.message, 'error');
+        return { ok: false, error: trackCheck.message };
+      }
       setDb((prev) => {
         const barters = [...prev.barters, barter];
         audit(
@@ -1726,7 +1958,7 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       toastMsg(`Exchange ${barter.no} settled`);
       return { ok: true };
     },
-    [db.barters, audit, toastMsg, sessionUser]
+    [db.barters, db.settings, db.items, t, audit, toastMsg, sessionUser]
   );
 
   const deleteBarter = useCallback(
@@ -1895,7 +2127,10 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               s.itemId === l.itemId &&
               s.branchId === transfer.toBranchId &&
               (s.batchNo || '') === (l.batchNo || '') &&
-              (s.expiry || '') === (l.expiry || '')
+              (s.expiry || '') === (l.expiry || '') &&
+              (s.arrivalId || '') === (l.arrivalId || '') &&
+              (s.intakeId || '') === (l.intakeId || '') &&
+              Math.abs(r4(s.cost) - r4(l.cost || 0)) < 0.0001
           );
           if (f) f.qty = r2(f.qty + l.qty);
           else {
@@ -1906,7 +2141,9 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               batchNo: l.batchNo || '',
               expiry: l.expiry || '',
               qty: l.qty,
-              cost: l.cost,
+              cost: r4(l.cost),
+              ...(l.arrivalId ? { arrivalId: l.arrivalId } : {}),
+              ...(l.intakeId ? { intakeId: l.intakeId } : {}),
             });
           }
         });
@@ -1930,7 +2167,11 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             (s) =>
               s.itemId === l.itemId &&
               s.branchId === transfer.fromBranchId &&
-              (s.batchNo || '') === (l.batchNo || '')
+              (s.batchNo || '') === (l.batchNo || '') &&
+              (s.expiry || '') === (l.expiry || '') &&
+              (s.arrivalId || '') === (l.arrivalId || '') &&
+              (s.intakeId || '') === (l.intakeId || '') &&
+              Math.abs(r4(s.cost) - r4(l.cost || 0)) < 0.0001
           );
           if (f) f.qty = r2(f.qty + l.qty);
           else {
@@ -1941,7 +2182,9 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               batchNo: l.batchNo || '',
               expiry: l.expiry || '',
               qty: l.qty,
-              cost: l.cost,
+              cost: r4(l.cost),
+              ...(l.arrivalId ? { arrivalId: l.arrivalId } : {}),
+              ...(l.intakeId ? { intakeId: l.intakeId } : {}),
             });
           }
         });
@@ -1973,12 +2216,15 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         let stocks = prev.stocks.map((s) => ({ ...s }));
         disposal.lines.forEach((l) => {
           if (!l.itemId) return;
-          const s = stocks.find(
-            (x) =>
-              x.itemId === l.itemId &&
-              x.branchId === disposal.branchId &&
-              (x.batchNo || '') === (l.batchNo || '')
-          );
+          const s =
+            (l.stockId ? stocks.find((x) => x.id === l.stockId) : undefined) ||
+            stocks.find(
+              (x) =>
+                x.itemId === l.itemId &&
+                x.branchId === disposal.branchId &&
+                (x.batchNo || '') === (l.batchNo || '') &&
+                (x.expiry || '') === (l.expiry || '')
+            );
           if (s) {
             const tQty = Math.min(s.qty, r2(l.qty));
             s.qty = r2(s.qty - tQty);
@@ -2057,20 +2303,21 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Customers
   const saveCustomer = useCallback(
     (cust: Customer) => {
-      const isExisting = db.customers.some((c) => c.id === cust.id);
+      const normalized = normalizeCustomerAccount(cust);
+      const isExisting = db.customers.some((c) => c.id === normalized.id);
       if (isExisting && !checkCanEdit(sessionUser, 'customers')) {
         toastMsg('Permission denied: You do not have permission to edit accounts.', 'error');
         return;
       }
       setDb((prev) => {
         const customers = [...prev.customers];
-        const existingIdx = customers.findIndex((x) => x.id === cust.id);
+        const existingIdx = customers.findIndex((x) => x.id === normalized.id);
         if (existingIdx > -1) {
-          customers[existingIdx] = cust;
-          audit('Account updated', cust.name);
+          customers[existingIdx] = normalized;
+          audit('Account updated', normalized.name);
         } else {
-          customers.push(cust);
-          audit('Account created', cust.name);
+          customers.push(normalized);
+          audit('Account created', normalized.name);
         }
         return { ...prev, customers };
       });
@@ -2264,6 +2511,7 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             PAY: 1000,
             MTR: 1000,
             EXP: 1000,
+            SRV: 1000,
           };
           audit('Branch created', branch.name);
         }
@@ -2301,6 +2549,19 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         toastMsg('Permission denied: You do not have permission to adjust inventory stock.', 'error');
         return { ok: false, error: 'Permission denied: You do not have permission to adjust inventory stock.' };
       }
+      if (r2(adj.qty) > 0) {
+        const itemObj = db.items.find((i) => i.id === adj.itemId);
+        const trackCheck = validateTrackingLine(
+          db.settings,
+          itemObj,
+          { batchNo: adj.batchNo, expiry: adj.expiry },
+          t
+        );
+        if (!trackCheck.ok) {
+          toastMsg(trackCheck.message, 'error');
+          return { ok: false, error: trackCheck.message };
+        }
+      }
       setDb((prev) => {
         const adjusts = [...prev.adjusts, adj];
         const it = prev.items.find((i) => i.id === adj.itemId);
@@ -2310,7 +2571,7 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       toastMsg('Stock adjusted');
       return { ok: true };
     },
-    [audit, toastMsg, sessionUser]
+    [db.items, db.settings, t, audit, toastMsg, sessionUser]
   );
 
   // Accounts
@@ -2571,6 +2832,8 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deleteReturnInvoice,
         saveIntake,
         deleteIntake,
+        saveServiceReceipt,
+        deleteServiceReceipt,
         saveArrival,
         deleteArrival,
         confirmPayment,

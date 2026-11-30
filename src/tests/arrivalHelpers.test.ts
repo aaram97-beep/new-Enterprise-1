@@ -4,6 +4,7 @@ import {
   buildIntakeArrivalLines,
   splitIntakeArrivalLine,
   totalAllocatedForItem,
+  validateDirectArrivalSave,
   validateIntakeArrivalSave,
   validateStockReductionOnEdit,
 } from '../utils/arrivalHelpers.ts';
@@ -201,5 +202,110 @@ describe('Purchase-linked Arrival Note multi-lot helpers', () => {
       items
     );
     assert.strictEqual(allowed.ok, true);
+  });
+
+  test('validateIntakeArrivalSave rejects missing lot or expiry according to settings and item override', () => {
+    const trackedAndUntrackedItems: Item[] = [
+      { id: 'i1', name: 'Amoxicillin 500mg', sku: 'AMX-500', company: 'Co', group: 'Abx', price: 10, cost: 6, reorder: 5, barcode: '', note: '', batch: true, trackingMode: 'global' },
+      { id: 'i2', name: 'Syringe Pack', sku: 'SYR-1', company: 'Co', group: 'Tools', price: 5, cost: 2, reorder: 10, barcode: '', note: '', batch: false, trackingMode: 'none' },
+    ];
+    const intake: Intake = {
+      id: 'int1',
+      no: 'PUR-001',
+      date: '2026-11-10',
+      providerId: 'p1',
+      branchId: 'b1',
+      lines: [
+        { itemId: 'i1', qty: 10, cost: 6 },
+        { itemId: 'i2', qty: 5, cost: 2 },
+      ],
+      total: 70,
+    };
+
+    // Global 'both': reject empty lot/expiry on i1
+    const resBothEmpty = validateIntakeArrivalSave({
+      lines: [{ itemId: 'i1', rem: 10, qty: 4, cost: 6, batchNo: '', expiry: '' }],
+      intake,
+      arrivals: [],
+      stocks: [],
+      items: trackedAndUntrackedItems,
+      settings: { lotExpiryMode: 'both' },
+      t,
+    });
+    assert.strictEqual(resBothEmpty.ok, false);
+
+    // Global 'lot': reject empty lot even if expiry given; pass when lot given and strip expiry
+    const resLotFail = validateIntakeArrivalSave({
+      lines: [{ itemId: 'i1', rem: 10, qty: 4, cost: 6, batchNo: '   ', expiry: '2027-01-01' }],
+      intake,
+      arrivals: [],
+      stocks: [],
+      items: trackedAndUntrackedItems,
+      settings: { lotExpiryMode: 'lot' },
+      t,
+    });
+    assert.strictEqual(resLotFail.ok, false);
+
+    const resLotOk = validateIntakeArrivalSave({
+      lines: [{ itemId: 'i1', rem: 10, qty: 4, cost: 6, batchNo: 'LOT-9', expiry: '2027-01-01' }],
+      intake,
+      arrivals: [],
+      stocks: [],
+      items: trackedAndUntrackedItems,
+      settings: { lotExpiryMode: 'lot' },
+      t,
+    });
+    assert.strictEqual(resLotOk.ok, true);
+    if (resLotOk.ok) {
+      assert.strictEqual(resLotOk.validLines[0].batchNo, 'LOT-9');
+      assert.strictEqual(resLotOk.validLines[0].expiry, '');
+    }
+
+    // Global 'expiry': reject empty expiry; pass when expiry given and strip lot
+    const resExpFail = validateIntakeArrivalSave({
+      lines: [{ itemId: 'i1', rem: 10, qty: 4, cost: 6, batchNo: 'LOT-9', expiry: '' }],
+      intake,
+      arrivals: [],
+      stocks: [],
+      items: trackedAndUntrackedItems,
+      settings: { lotExpiryMode: 'expiry' },
+      t,
+    });
+    assert.strictEqual(resExpFail.ok, false);
+
+    // Partial arrival: qty=0 on tracked i1 does not block untracked i2 from arriving with blank lot/expiry
+    const resPartialUntracked = validateIntakeArrivalSave({
+      lines: [
+        { itemId: 'i1', rem: 10, qty: 0, cost: 6, batchNo: '', expiry: '' },
+        { itemId: 'i2', rem: 5, qty: 5, cost: 2, batchNo: '', expiry: '' },
+      ],
+      intake,
+      arrivals: [],
+      stocks: [],
+      items: trackedAndUntrackedItems,
+      settings: { lotExpiryMode: 'both' },
+      t,
+    });
+    assert.strictEqual(resPartialUntracked.ok, true);
+  });
+
+  test('validateDirectArrivalSave enforces required lot and expiry', () => {
+    const fail = validateDirectArrivalSave({
+      lines: [{ itemId: 'i1', qty: 3, cost: 6, batchNo: '', expiry: '2027-05-01' }],
+      stocks: [],
+      items,
+      settings: { lotExpiryMode: 'both' },
+      t,
+    });
+    assert.strictEqual(fail.ok, false);
+
+    const pass = validateDirectArrivalSave({
+      lines: [{ itemId: 'i1', qty: 3, cost: 6, batchNo: 'LOT-D1', expiry: '2027-05-01' }],
+      stocks: [],
+      items,
+      settings: { lotExpiryMode: 'both' },
+      t,
+    });
+    assert.strictEqual(pass.ok, true);
   });
 });

@@ -3,7 +3,12 @@ import { useIMS } from '../../context/IMSContext';
 import { Modal } from '../common/Modal';
 import { AutoCompleteBox } from '../common/AutoCompleteBox';
 import { r2, todayStr, uid } from '../../utils/formatters';
-import { getLinesTrackingFlags, resolveItemTracking } from '../../utils/tracking';
+import { getLinesTrackingFlags, resolveItemTracking, validateTrackingLines } from '../../utils/tracking';
+import {
+  canActAsCustomer,
+  formatAccountTypeLabel,
+  resolveAccountType,
+} from '../../utils/accountRoles';
 import type { ReturnSlip, ReturnSlipLine } from '../../types';
 import { Plus, Trash2 } from 'lucide-react';
 
@@ -18,10 +23,12 @@ export const ReturnSlipModal: React.FC<ReturnSlipModalProps> = ({
   onClose,
   returnSlip,
 }) => {
-  const { db, branchId, saveReturnSlip, nextNo, addStock, subtractStock, toastMsg, t } = useIMS();
+  const { db, branchId, saveReturnSlip, nextNo, addStock, subtractStock, canEdit, toastMsg, t } = useIMS();
   const [draft, setDraft] = useState<ReturnSlip>(returnSlip);
+  const [submitted, setSubmitted] = useState(false);
 
   useEffect(() => {
+    setSubmitted(false);
     setDraft({
       ...returnSlip,
       branchId: returnSlip.branchId || branchId,
@@ -32,12 +39,18 @@ export const ReturnSlipModal: React.FC<ReturnSlipModalProps> = ({
     });
   }, [returnSlip, branchId, isOpen]);
 
-  const customerAcRows = db.customers.map((c) => ({
-    id: c.id,
-    label: c.name,
-    sub: `${c.phone || ''}${c.isProvider ? '   provider' : ''}`.trim(),
-    code: c.phone || '',
-  }));
+  const customerAcRows = db.customers
+    .filter((c) => canActAsCustomer(c))
+    .map((c) => {
+      const role = resolveAccountType(c);
+      const roleNote = role !== 'customer' ? `   ${t(formatAccountTypeLabel(role))}` : '';
+      return {
+        id: c.id,
+        label: c.name,
+        sub: `${c.phone || ''}${roleNote}`.trim(),
+        code: c.phone || '',
+      };
+    });
 
   const itemAcRows = db.items.map((i) => ({
     id: i.id,
@@ -72,51 +85,40 @@ export const ReturnSlipModal: React.FC<ReturnSlipModalProps> = ({
 
   const handleSave = () => {
     if (!draft.customerId) {
-      toastMsg('Choose a customer first', 'error');
+      toastMsg(t('Choose a customer first'), 'error');
+      return;
+    }
+    if (!canActAsCustomer(selectedCustomer)) {
+      toastMsg(t('This account cannot be used as a customer'), 'error');
+      return;
+    }
+    if (draft.id && db.returnSlips.some((x) => x.id === draft.id) && !canEdit('returns')) {
+      toastMsg('Permission denied: You do not have permission to edit return slips.', 'error');
       return;
     }
     const validLines = draft.lines.filter((l) => l.itemId && r2(l.qty) > 0);
     if (!validLines.length) {
-      toastMsg('Add at least one item row', 'error');
+      toastMsg(t('Add at least one item row'), 'error');
+      return;
+    }
+
+    const trackCheck = validateTrackingLines(db.settings, db.items, validLines, t);
+    if (!trackCheck.ok) {
+      setSubmitted(true);
+      toastMsg(trackCheck.message, 'error');
       return;
     }
 
     const bId = draft.branchId || branchId;
-
-    // If editing, revert old stock addition first
-    if (draft.id) {
-      const old = db.returnSlips.find((x) => x.id === draft.id);
-      if (old) {
-        old.lines.forEach((l) => {
-          if (l.itemId) subtractStock(l.itemId, old.branchId, l.batchNo, l.expiry, l.qty);
-        });
-      }
-    }
-
-    const { showLotCol, showExpiryCol } = getLinesTrackingFlags(
-      db.settings,
-      db.items,
-      validLines.map((l) => l.itemId)
-    );
-    void showLotCol;
-    void showExpiryCol;
 
     const normalizedValidLines = validLines.map((l) => {
       const it = db.items.find((i) => i.id === l.itemId);
       const eff = resolveItemTracking(db.settings, it);
       return {
         ...l,
-        batchNo: eff.trackLot ? l.batchNo || '' : '',
-        expiry: eff.trackExpiry ? l.expiry || '' : '',
+        batchNo: eff.trackLot ? String(l.batchNo || '').trim() : '',
+        expiry: eff.trackExpiry ? String(l.expiry || '').trim() : '',
       };
-    });
-
-    // Add returned items to warehouse stock
-    normalizedValidLines.forEach((l) => {
-      if (l.itemId) {
-        const it = db.items.find((i) => i.id === l.itemId);
-        addStock(l.itemId, bId, l.batchNo, l.expiry, l.qty, it?.cost || 0);
-      }
     });
 
     const rec: ReturnSlip = {
@@ -135,8 +137,28 @@ export const ReturnSlipModal: React.FC<ReturnSlipModalProps> = ({
       returnInvoiceId: draft.returnInvoiceId || null,
     };
 
-    saveReturnSlip(rec);
-    onClose();
+    // If editing, revert old stock addition only after validation passes
+    if (draft.id) {
+      const old = db.returnSlips.find((x) => x.id === draft.id);
+      if (old) {
+        old.lines.forEach((l) => {
+          if (l.itemId) subtractStock(l.itemId, old.branchId, l.batchNo, l.expiry, l.qty);
+        });
+      }
+    }
+
+    // Add returned items to warehouse stock
+    normalizedValidLines.forEach((l) => {
+      if (l.itemId) {
+        const it = db.items.find((i) => i.id === l.itemId);
+        addStock(l.itemId, bId, l.batchNo, l.expiry, l.qty, it?.cost || 0);
+      }
+    });
+
+    const saveRes = saveReturnSlip(rec);
+    if (!saveRes || saveRes.ok) {
+      onClose();
+    }
   };
 
   return (
@@ -193,8 +215,16 @@ export const ReturnSlipModal: React.FC<ReturnSlipModalProps> = ({
                   <tr>
                     <th className="rounded-tl-xl text-left px-3 py-2.5 min-w-[180px]">{t('Item')}</th>
                     <th className="text-center px-2 py-2.5 w-28">{t('Qty')}</th>
-                    {showLotCol && <th className="text-left px-2 py-2.5 w-36">{t('Batch')}</th>}
-                    {showExpiryCol && <th className="text-left px-2 py-2.5 w-40">{t('Expiry')}</th>}
+                    {showLotCol && (
+                      <th className="text-left px-2 py-2.5 w-36">
+                        {t('Batch')} <span className="text-rose-500">*</span>
+                      </th>
+                    )}
+                    {showExpiryCol && (
+                      <th className="text-left px-2 py-2.5 w-40">
+                        {t('Expiry')} <span className="text-rose-500">*</span>
+                      </th>
+                    )}
                     <th className="rounded-tr-xl w-8 px-1"></th>
                   </tr>
                 </thead>
@@ -204,6 +234,9 @@ export const ReturnSlipModal: React.FC<ReturnSlipModalProps> = ({
                     const rowTrack = line.itemId
                       ? resolveItemTracking(db.settings, itemObj)
                       : { trackLot: showLotCol, trackExpiry: showExpiryCol };
+                    const isActiveRow = Boolean(line.itemId && r2(line.qty) > 0);
+                    const lotErr = submitted && isActiveRow && rowTrack.trackLot && !String(line.batchNo || '').trim();
+                    const expErr = submitted && isActiveRow && rowTrack.trackExpiry && !String(line.expiry || '').trim();
                     return (
                       <tr key={idx} className="hover:bg-slate-50/70">
                         <td className="px-2.5 py-2">
@@ -237,9 +270,16 @@ export const ReturnSlipModal: React.FC<ReturnSlipModalProps> = ({
                             {rowTrack.trackLot ? (
                               <input
                                 type="text"
+                                aria-label={`${t('Batch')} ${itemObj?.name || idx + 1}`}
+                                aria-required={rowTrack.trackLot}
+                                aria-invalid={lotErr || undefined}
                                 value={line.batchNo || ''}
                                 onChange={(e) => handleLineChange(idx, { batchNo: e.target.value })}
-                                className="border border-slate-300 rounded-lg w-full min-w-[7.5rem] px-2.5 py-1.5 text-xs"
+                                className={`border rounded-lg w-full min-w-[7.5rem] px-2.5 py-1.5 text-xs ${
+                                  lotErr
+                                    ? 'border-rose-500 bg-rose-50/60 dark:bg-rose-950/30 dark:border-rose-500'
+                                    : 'border-slate-300'
+                                }`}
                                 placeholder="LOT-1"
                               />
                             ) : (
@@ -252,9 +292,16 @@ export const ReturnSlipModal: React.FC<ReturnSlipModalProps> = ({
                             {rowTrack.trackExpiry ? (
                               <input
                                 type="date"
+                                aria-label={`${t('Expiry')} ${itemObj?.name || idx + 1}`}
+                                aria-required={rowTrack.trackExpiry}
+                                aria-invalid={expErr || undefined}
                                 value={line.expiry || ''}
                                 onChange={(e) => handleLineChange(idx, { expiry: e.target.value })}
-                                className="border border-slate-300 rounded-lg w-full px-2 py-1 text-xs"
+                                className={`border rounded-lg w-full px-2 py-1 text-xs ${
+                                  expErr
+                                    ? 'border-rose-500 bg-rose-50/60 dark:bg-rose-950/30 dark:border-rose-500'
+                                    : 'border-slate-300'
+                                }`}
                               />
                             ) : (
                               <div className="text-center text-slate-400 text-xs py-1.5">—</div>

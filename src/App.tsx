@@ -36,6 +36,7 @@ import { DeliveryModal } from './components/modals/DeliveryModal';
 import { ReturnSlipModal } from './components/modals/ReturnSlipModal';
 import { CreditNoteModal } from './components/modals/CreditNoteModal';
 import { BuyingReceiptModal } from './components/modals/BuyingReceiptModal';
+import { ServiceReceiptModal } from './components/modals/ServiceReceiptModal';
 import { ArrivalNoteModal } from './components/modals/ArrivalNoteModal';
 import { PaymentModal } from './components/modals/PaymentModal';
 import { MoneyMoveModal } from './components/modals/MoneyMoveModal';
@@ -62,6 +63,7 @@ import {
   blankReturn,
   blankRetInv,
   blankIntake,
+  blankServiceReceipt,
   blankBarter,
   blankCheck,
   blankTransfer,
@@ -78,6 +80,7 @@ import type {
   ReturnSlip,
   ReturnInvoice,
   Intake,
+  ServiceReceipt,
   Arrival,
   Barter,
   CheckDoc,
@@ -89,7 +92,13 @@ import type {
   Branch,
   MoneyAccount,
 } from './types';
-import { invBalance, intakeBalance, returnSlipItemRemaining } from './utils/calculations';
+import {
+  invBalance,
+  intakeBalance,
+  serviceReceiptBalance,
+  returnSlipItemRemaining,
+} from './utils/calculations';
+import { canMakePayment, canReceivePayment } from './utils/accountRoles';
 
 function MainApp() {
   const {
@@ -136,6 +145,11 @@ function MainApp() {
   const [intakeModalOpen, setIntakeModalOpen] = useState(false);
   const [editingIntake, setEditingIntake] = useState<Intake>(blankIntake());
 
+  const [serviceReceiptModalOpen, setServiceReceiptModalOpen] = useState(false);
+  const [editingServiceReceipt, setEditingServiceReceipt] = useState<ServiceReceipt>(
+    blankServiceReceipt()
+  );
+
   const [arrivalModalOpen, setArrivalModalOpen] = useState(false);
   const [selectedIntakeIdForArrival, setSelectedIntakeIdForArrival] = useState<string>('');
   const [editingArrival, setEditingArrival] = useState<Arrival | null>(null);
@@ -147,12 +161,14 @@ function MainApp() {
     amount: number;
     note: string;
     locked: boolean;
+    docId?: string;
   }>({
     customerId: null,
     dir: 'in',
     amount: 0,
     note: '',
     locked: false,
+    docId: undefined,
   });
 
   const [moneyMoveModalOpen, setMoneyMoveModalOpen] = useState(false);
@@ -237,6 +253,7 @@ function MainApp() {
       setReturnModalOpen(false);
       setCreditNoteModalOpen(false);
       setIntakeModalOpen(false);
+      setServiceReceiptModalOpen(false);
       setArrivalModalOpen(false);
       setPaymentModalOpen(false);
       setMoneyMoveModalOpen(false);
@@ -269,6 +286,10 @@ function MainApp() {
 
   // Handlers for cross-view actions
   const openPaymentForCustomer = (cust: Customer) => {
+    if (!canReceivePayment(cust)) {
+      toastMsg(t('This account is not allowed to receive payments'), 'error');
+      return;
+    }
     setPaymentModalConfig({
       customerId: cust.id,
       dir: 'in',
@@ -285,23 +306,52 @@ function MainApp() {
   };
 
   const openPaymentForInvoice = (inv: Invoice) => {
+    const cust = db.customers.find((c) => c.id === inv.customerId);
+    if (!canReceivePayment(cust)) {
+      toastMsg(t('This account is not allowed to receive payments'), 'error');
+      return;
+    }
     setPaymentModalConfig({
       customerId: inv.customerId,
       dir: 'in',
       amount: invBalance(db, inv),
       note: `For ${inv.no}`,
       locked: true,
+      docId: inv.id,
     });
     setPaymentModalOpen(true);
   };
 
   const openPaymentForIntake = (intake: Intake) => {
+    const prov = db.customers.find((c) => c.id === intake.providerId);
+    if (!canMakePayment(prov)) {
+      toastMsg(t('This account is not allowed to make payments'), 'error');
+      return;
+    }
     setPaymentModalConfig({
       customerId: intake.providerId,
       dir: 'out',
       amount: intakeBalance(db, intake),
       note: `For ${intake.no}`,
       locked: true,
+      docId: intake.id,
+    });
+    setPaymentModalOpen(true);
+  };
+
+  const openPaymentForServiceReceipt = (srv: ServiceReceipt) => {
+    const prov = db.customers.find((c) => c.id === srv.providerId);
+    if (!canMakePayment(prov)) {
+      toastMsg(t('This account is not allowed to make payments'), 'error');
+      return;
+    }
+    setPaymentModalConfig({
+      customerId: srv.providerId,
+      dir: 'out',
+      amount: serviceReceiptBalance(db, srv),
+      note: `For ${srv.no}`,
+      locked: true,
+      docId: srv.id,
     });
     setPaymentModalOpen(true);
   };
@@ -467,6 +517,15 @@ function MainApp() {
                 setArrivalModalOpen(true);
               }}
               onPayIntake={openPaymentForIntake}
+              onNewServiceReceipt={() => {
+                setEditingServiceReceipt(blankServiceReceipt());
+                setServiceReceiptModalOpen(true);
+              }}
+              onEditServiceReceipt={(srv) => {
+                setEditingServiceReceipt(srv);
+                setServiceReceiptModalOpen(true);
+              }}
+              onPayServiceReceipt={openPaymentForServiceReceipt}
             />
           )}
           {view === 'paybook' && (
@@ -632,6 +691,11 @@ function MainApp() {
         onClose={() => setIntakeModalOpen(false)}
         intake={editingIntake}
       />
+      <ServiceReceiptModal
+        isOpen={serviceReceiptModalOpen}
+        onClose={() => setServiceReceiptModalOpen(false)}
+        serviceReceipt={editingServiceReceipt}
+      />
       <ArrivalNoteModal
         isOpen={arrivalModalOpen}
         onClose={() => {
@@ -649,6 +713,7 @@ function MainApp() {
         initialAmount={paymentModalConfig.amount}
         initialNote={paymentModalConfig.note}
         lockedCustomer={paymentModalConfig.locked}
+        initialDocId={paymentModalConfig.docId}
       />
       <MoneyMoveModal
         isOpen={moneyMoveModalOpen}

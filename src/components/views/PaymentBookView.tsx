@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useIMS } from '../../context/IMSContext';
 import { fmt, fmtDate } from '../../utils/formatters';
 import { exportCSV } from '../../utils/exportImport';
+import { fmtWithCurrency } from '../../utils/currency';
 import { Plus, Download, ArrowUpRight, Trash2 } from 'lucide-react';
 import type { Payment } from '../../types';
 
@@ -52,14 +53,17 @@ export const PaymentBookView: React.FC<PaymentBookViewProps> = ({
         method: p.method,
         note: p.note,
         allocatedTo: (p.allocs || [])
-          .map(
-            (a) =>
-              `${a.type}:${
-                a.type === 'invoice'
-                  ? (db.invoices.find((x) => x.id === a.docId) || {}).no
-                  : (db.intakes.find((x) => x.id === a.docId) || {}).no || a.docId
-              } (${a.amount})`
-          )
+          .map((a) => {
+            const docNo =
+              a.type === 'opening'
+                ? 'opening'
+                : a.type === 'invoice'
+                ? (db.invoices.find((x) => x.id === a.docId) || {}).no
+                : a.type === 'service'
+                ? ((db.serviceReceipts || []).find((x) => x.id === a.docId) || {}).no || a.docId
+                : (db.intakes.find((x) => x.id === a.docId) || {}).no || a.docId;
+            return `${a.type}:${docNo} (${a.amount})`;
+          })
           .join(' | '),
       }))
     );
@@ -123,8 +127,18 @@ export const PaymentBookView: React.FC<PaymentBookViewProps> = ({
                     ? t('Opening Balance')
                     : a.type === 'invoice'
                     ? (db.invoices.find((x) => x.id === a.docId) || {}).no
+                    : a.type === 'service'
+                    ? ((db.serviceReceipts || []).find((x) => x.id === a.docId) || {}).no || a.docId
                     : (db.intakes.find((x) => x.id === a.docId) || {}).no || a.docId;
-                return `${docNo} (${fmt(a.amount)})`;
+                const fxPart =
+                  (a.type === 'intake' || a.type === 'service') &&
+                  a.foreignAmount != null &&
+                  a.currency
+                    ? `${fmtWithCurrency(a.foreignAmount, a.currency)}${
+                        a.exchangeRate != null ? ` @ ${a.exchangeRate}` : ''
+                      } · `
+                    : '';
+                return `${docNo} (${fxPart}${fmt(a.amount)})`;
               })
               .join(', ') || '—';
 
@@ -264,8 +278,18 @@ export const PaymentBookView: React.FC<PaymentBookViewProps> = ({
                             ? t('Opening Balance')
                             : a.type === 'invoice'
                             ? (db.invoices.find((x) => x.id === a.docId) || {}).no
+                            : a.type === 'service'
+                            ? ((db.serviceReceipts || []).find((x) => x.id === a.docId) || {}).no || a.docId
                             : (db.intakes.find((x) => x.id === a.docId) || {}).no || a.docId;
-                        return `${docNo} (${fmt(a.amount)})`;
+                        const fxPart =
+                          (a.type === 'intake' || a.type === 'service') &&
+                          a.foreignAmount != null &&
+                          a.currency
+                            ? `${fmtWithCurrency(a.foreignAmount, a.currency)}${
+                                a.exchangeRate != null ? ` @ ${a.exchangeRate}` : ''
+                              } · `
+                            : '';
+                        return `${docNo} (${fxPart}${fmt(a.amount)})`;
                       })
                       .join(', ') || '—'}
                   </td>

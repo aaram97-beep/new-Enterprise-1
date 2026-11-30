@@ -7,13 +7,21 @@ import {
   buildIntakeArrivalLines,
   splitIntakeArrivalLine,
   totalAllocatedForItem,
+  validateDirectArrivalSave,
   validateIntakeArrivalSave,
-  validateStockReductionOnEdit,
   type IntakeArrivalDraftLine,
 } from '../../utils/arrivalHelpers';
 import type { Arrival, ArrivalLine } from '../../types';
 import { getLinesTrackingFlags, resolveItemTracking } from '../../utils/tracking';
-import { Plus, Trash2 } from 'lucide-react';
+import {
+  fmtWithCurrency,
+  intakeCurrency,
+  intakeExchangeRate,
+  isForeignIntake,
+  resolveBaseCurrency,
+} from '../../utils/currency';
+import { computeIntakeLandedSummary } from '../../utils/landedCost';
+import { Plus, Trash2, Truck } from 'lucide-react';
 
 interface ArrivalNoteModalProps {
   isOpen: boolean;
@@ -41,12 +49,23 @@ export const ArrivalNoteModal: React.FC<ArrivalNoteModalProps> = ({
   // Mode B: Direct branch arrival state
   const [targetBranchId, setTargetBranchId] = useState<string>('');
   const [directLines, setDirectLines] = useState<ArrivalLine[]>([]);
+  const [submitted, setSubmitted] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
+    setSubmitted(false);
 
     if (intake) {
-      setLines(buildIntakeArrivalLines(intake, db.arrivals, arrival));
+      setLines(
+        buildIntakeArrivalLines(
+          intake,
+          db.arrivals,
+          arrival,
+          db.settings.currency,
+          db.intakes,
+          db.serviceReceipts || []
+        )
+      );
       setDate(arrival?.date || todayStr());
       setNote(arrival?.note || '');
     } else {
@@ -74,7 +93,8 @@ export const ArrivalNoteModal: React.FC<ArrivalNoteModalProps> = ({
         setDirectLines([{ itemId: '', qty: 1, cost: 0, batchNo: '', expiry: '' }]);
       }
     }
-  }, [intake, isOpen, db.arrivals, db.branches, db.items, arrival, branchId, myBranches]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [intake, isOpen, db.arrivals, db.branches, db.items, db.intakes, db.serviceReceipts, db.settings.currency, arrival, branchId, myBranches]);
 
   const handleLineChange = (index: number, patch: Partial<ArrivalLine>) => {
     setLines((prev) => {
@@ -107,23 +127,15 @@ export const ArrivalNoteModal: React.FC<ArrivalNoteModalProps> = ({
       editingArrival: arrival,
       stocks: db.stocks,
       items: db.items,
+      settings: db.settings,
       t,
     });
 
     if (!check.ok) {
+      setSubmitted(true);
       toastMsg(check.message, 'error');
       return;
     }
-
-    const normalizedIntakeLines: ArrivalLine[] = check.validLines.map((l) => {
-      const it = db.items.find((i) => i.id === l.itemId);
-      const eff = resolveItemTracking(db.settings, it);
-      return {
-        ...l,
-        batchNo: eff.trackLot ? l.batchNo : '',
-        expiry: eff.trackExpiry ? l.expiry : '',
-      };
-    });
 
     const rec: Arrival = {
       id: arrival?.id || uid(),
@@ -132,11 +144,13 @@ export const ArrivalNoteModal: React.FC<ArrivalNoteModalProps> = ({
       intakeId: intake.id,
       branchId: arrival?.branchId || intake.branchId,
       note,
-      lines: normalizedIntakeLines,
+      lines: check.validLines,
     };
 
-    saveArrival(rec);
-    onClose();
+    const saveRes = saveArrival(rec);
+    if (!saveRes || saveRes.ok) {
+      onClose();
+    }
   };
 
   // Direct branch arrival line handlers
@@ -176,31 +190,22 @@ export const ArrivalNoteModal: React.FC<ArrivalNoteModalProps> = ({
   };
 
   const handleSaveDirectArrival = () => {
-    const valid = directLines.filter((l) => l.itemId && r2(l.qty) > 0.005);
-    if (!valid.length) {
-      toastMsg(t('Please select an item and enter quantity'), 'error');
+    const check = validateDirectArrivalSave({
+      lines: directLines,
+      editingArrival: arrival,
+      stocks: db.stocks,
+      items: db.items,
+      settings: db.settings,
+      t,
+    });
+
+    if (!check.ok) {
+      setSubmitted(true);
+      toastMsg(check.message, 'error');
       return;
     }
 
     const targetBranch = targetBranchId || (myBranches[0]?.id || db.branches[0]?.id || 'b1');
-
-    const normalizedLines: ArrivalLine[] = valid.map((l) => {
-      const it = db.items.find((i) => i.id === l.itemId);
-      const eff = resolveItemTracking(db.settings, it);
-      return {
-        itemId: l.itemId,
-        qty: r2(l.qty),
-        cost: r2(l.cost || it?.cost || 0),
-        batchNo: eff.trackLot ? (l.batchNo || '').trim() : '',
-        expiry: eff.trackExpiry ? l.expiry || '' : '',
-      };
-    });
-
-    const stockCheck = validateStockReductionOnEdit(arrival, normalizedLines, db.stocks, db.items);
-    if (!stockCheck.ok) {
-      toastMsg(stockCheck.message, 'error');
-      return;
-    }
 
     const rec: Arrival = {
       id: arrival?.id || uid(),
@@ -209,11 +214,13 @@ export const ArrivalNoteModal: React.FC<ArrivalNoteModalProps> = ({
       intakeId: '', // direct arrival note from branch company
       branchId: arrival?.branchId || targetBranch,
       note: note.trim(),
-      lines: normalizedLines,
+      lines: check.validLines,
     };
 
-    saveArrival(rec);
-    onClose();
+    const saveRes = saveArrival(rec);
+    if (!saveRes || saveRes.ok) {
+      onClose();
+    }
   };
 
   if (!isOpen) return null;
@@ -307,10 +314,14 @@ export const ArrivalNoteModal: React.FC<ArrivalNoteModalProps> = ({
                 <tr>
                   <th className="text-left px-3 py-2.5 rounded-tl-xl">{t('Item')}</th>
                   {showDirectLotCol && (
-                    <th className="text-left px-2.5 py-2.5 w-40">{t('Batch / Lot')}</th>
+                    <th className="text-left px-2.5 py-2.5 w-40">
+                      {t('Batch / Lot')} <span className="text-rose-500">*</span>
+                    </th>
                   )}
                   {showDirectExpiryCol && (
-                    <th className="text-left px-2.5 py-2.5 w-40">{t('Expiry')}</th>
+                    <th className="text-left px-2.5 py-2.5 w-40">
+                      {t('Expiry')} <span className="text-rose-500">*</span>
+                    </th>
                   )}
                   <th className="text-center px-2 py-2.5 w-24">{t('Current')}</th>
                   <th className="text-center px-2 py-2.5 w-32">{t('Qty')}</th>
@@ -323,6 +334,9 @@ export const ArrivalNoteModal: React.FC<ArrivalNoteModalProps> = ({
                   const rowTrack = l.itemId
                     ? resolveItemTracking(db.settings, itemObj)
                     : { trackLot: showDirectLotCol, trackExpiry: showDirectExpiryCol };
+                  const isActiveRow = Boolean(l.itemId && r2(l.qty) > 0.005);
+                  const lotErr = submitted && isActiveRow && rowTrack.trackLot && !String(l.batchNo || '').trim();
+                  const expErr = submitted && isActiveRow && rowTrack.trackExpiry && !String(l.expiry || '').trim();
 
                   return (
                     <tr key={idx} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 [&>td]:align-top">
@@ -349,10 +363,17 @@ export const ArrivalNoteModal: React.FC<ArrivalNoteModalProps> = ({
                           {rowTrack.trackLot ? (
                             <input
                               type="text"
+                              aria-label={`${t('Batch / Lot')} ${itemObj?.name || idx + 1}`}
+                              aria-required={rowTrack.trackLot}
+                              aria-invalid={lotErr || undefined}
                               value={l.batchNo || ''}
                               onChange={(e) => handleDirectLineChange(idx, { batchNo: e.target.value })}
                               placeholder="LOT-123"
-                              className="w-full border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:border-blue-500 focus:outline-none"
+                              className={`w-full border rounded-lg px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-100 focus:border-blue-500 focus:outline-none ${
+                                lotErr
+                                  ? 'border-rose-500 bg-rose-50/60 dark:bg-rose-950/30 dark:border-rose-500'
+                                  : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800'
+                              }`}
                             />
                           ) : (
                             <div className="text-center text-slate-400 text-xs py-1.5">—</div>
@@ -364,9 +385,16 @@ export const ArrivalNoteModal: React.FC<ArrivalNoteModalProps> = ({
                           {rowTrack.trackExpiry ? (
                             <input
                               type="date"
+                              aria-label={`${t('Expiry')} ${itemObj?.name || idx + 1}`}
+                              aria-required={rowTrack.trackExpiry}
+                              aria-invalid={expErr || undefined}
                               value={l.expiry || ''}
                               onChange={(e) => handleDirectLineChange(idx, { expiry: e.target.value })}
-                              className="w-full border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1.5 text-xs bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:border-blue-500 focus:outline-none"
+                              className={`w-full border rounded-lg px-2 py-1.5 text-xs text-slate-800 dark:text-slate-100 focus:border-blue-500 focus:outline-none ${
+                                expErr
+                                  ? 'border-rose-500 bg-rose-50/60 dark:bg-rose-950/30 dark:border-rose-500'
+                                  : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800'
+                              }`}
                             />
                           ) : (
                             <div className="text-center text-slate-400 text-xs py-1.5">—</div>
@@ -504,6 +532,40 @@ export const ArrivalNoteModal: React.FC<ArrivalNoteModalProps> = ({
           </div>
         </div>
 
+        {isForeignIntake(intake, resolveBaseCurrency(db)) && (
+          <div className="px-3 py-2 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-900">
+            {t('Purchase currency')}: <b>{intakeCurrency(intake, resolveBaseCurrency(db))}</b> (1{' '}
+            {intakeCurrency(intake, resolveBaseCurrency(db))} ={' '}
+            {intakeExchangeRate(intake, resolveBaseCurrency(db))} {resolveBaseCurrency(db)}) •{' '}
+            {t('Unit costs converted to base currency')} ({resolveBaseCurrency(db)}).
+          </div>
+        )}
+
+        {(() => {
+          const baseCur = resolveBaseCurrency(db);
+          const landedSummary = computeIntakeLandedSummary(
+            intake,
+            db.intakes,
+            db.serviceReceipts || [],
+            baseCur
+          );
+          if (!landedSummary.attachedServices.length) return null;
+          return (
+            <div className="px-3 py-2 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-900 flex items-start gap-2">
+              <Truck className="w-4 h-4 shrink-0 text-indigo-600 mt-0.5" />
+              <div>
+                <span className="font-semibold">{t('Landed Shipping Costs Included')}:</span>{' '}
+                {landedSummary.attachedServices
+                  .map(
+                    ({ serviceReceipt: sr, allocatedToThisIntake }) =>
+                      `${sr.no} (+${fmtWithCurrency(allocatedToThisIntake, baseCur)})`
+                  )
+                  .join(' • ')}
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Lines table */}
         {(() => {
           const { showLotCol: showIntakeLotCol, showExpiryCol: showIntakeExpiryCol } =
@@ -520,8 +582,16 @@ export const ArrivalNoteModal: React.FC<ArrivalNoteModalProps> = ({
                     <th className="text-left px-3 py-2.5 min-w-[160px]">{t('Item')}</th>
                     <th className="text-center px-2 py-2.5 w-24">{t('On way')}</th>
                     <th className="text-center px-2 py-2.5 w-32">{t('Arriving')}</th>
-                    {showIntakeLotCol && <th className="text-left px-2 py-2.5 w-36">{t('Lot no')}</th>}
-                    {showIntakeExpiryCol && <th className="text-left px-2 py-2.5 w-40">{t('Expiry')}</th>}
+                    {showIntakeLotCol && (
+                      <th className="text-left px-2 py-2.5 w-36">
+                        {t('Lot no')} <span className="text-rose-500">*</span>
+                      </th>
+                    )}
+                    {showIntakeExpiryCol && (
+                      <th className="text-left px-2 py-2.5 w-40">
+                        {t('Expiry')} <span className="text-rose-500">*</span>
+                      </th>
+                    )}
                     <th className="text-right px-3 py-2.5 w-28">{t('Cost')}</th>
                     <th className="text-center px-2 py-2.5 w-24"></th>
                   </tr>
@@ -534,6 +604,9 @@ export const ArrivalNoteModal: React.FC<ArrivalNoteModalProps> = ({
                     const allocatedSum = totalAllocatedForItem(lines, l.itemId);
                     const isOver = allocatedSum > r2(l.rem || 0) + 0.000001;
                     const isFirstRowForItem = lines.findIndex((x) => x.itemId === l.itemId) === idx;
+                    const isArriving = r2(l.qty) > 0.005;
+                    const lotErr = submitted && isArriving && rowTrack.trackLot && !String(l.batchNo || '').trim();
+                    const expErr = submitted && isArriving && rowTrack.trackExpiry && !String(l.expiry || '').trim();
 
                     return (
                   <tr key={idx} className="hover:bg-slate-50/70">
@@ -558,6 +631,7 @@ export const ArrivalNoteModal: React.FC<ArrivalNoteModalProps> = ({
                         step="0.01"
                         min="0"
                         max={l.rem}
+                        aria-label={`${t('Arriving')} ${itemObj?.name || idx + 1}`}
                         value={l.qty === 0 ? '0' : l.qty || ''}
                         onChange={(e) => handleLineChange(idx, { qty: +e.target.value })}
                         className={`border rounded-lg w-full min-w-[6.5rem] px-2.5 py-1.5 text-center text-sm font-semibold tabular-nums ${
@@ -572,10 +646,17 @@ export const ArrivalNoteModal: React.FC<ArrivalNoteModalProps> = ({
                         {rowTrack.trackLot ? (
                           <input
                             type="text"
+                            aria-label={`${t('Lot no')} ${itemObj?.name || idx + 1}`}
+                            aria-required={rowTrack.trackLot && isArriving}
+                            aria-invalid={lotErr || undefined}
                             value={l.batchNo}
                             onChange={(e) => handleLineChange(idx, { batchNo: e.target.value })}
                             placeholder="LOT-123"
-                            className="border border-slate-300 rounded-lg w-full min-w-[7.5rem] px-2.5 py-1.5 text-xs"
+                            className={`border rounded-lg w-full min-w-[7.5rem] px-2.5 py-1.5 text-xs ${
+                              lotErr
+                                ? 'border-rose-500 bg-rose-50/60 dark:bg-rose-950/30'
+                                : 'border-slate-300'
+                            }`}
                           />
                         ) : (
                           <div className="text-center text-slate-400 text-xs py-1.5">—</div>
@@ -587,9 +668,16 @@ export const ArrivalNoteModal: React.FC<ArrivalNoteModalProps> = ({
                         {rowTrack.trackExpiry ? (
                           <input
                             type="date"
+                            aria-label={`${t('Expiry')} ${itemObj?.name || idx + 1}`}
+                            aria-required={rowTrack.trackExpiry && isArriving}
+                            aria-invalid={expErr || undefined}
                             value={l.expiry}
                             onChange={(e) => handleLineChange(idx, { expiry: e.target.value })}
-                            className="border border-slate-300 rounded-lg w-full px-2 py-1.5 text-xs"
+                            className={`border rounded-lg w-full px-2 py-1.5 text-xs ${
+                              expErr
+                                ? 'border-rose-500 bg-rose-50/60 dark:bg-rose-950/30'
+                                : 'border-slate-300'
+                            }`}
                           />
                         ) : (
                           <div className="text-center text-slate-400 text-xs py-1.5">—</div>

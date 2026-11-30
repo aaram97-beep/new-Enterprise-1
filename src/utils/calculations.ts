@@ -4,6 +4,7 @@ import type {
   InvoiceLine,
   Customer,
   Intake,
+  ServiceReceipt,
   ReturnSlip,
   ReturnInvoice,
   CheckDoc,
@@ -12,6 +13,16 @@ import type {
   BarterRecvLine,
 } from '../types';
 import { r2, diffDays, todayStr } from './formatters';
+import {
+  intakeCurrency,
+  intakeExchangeRate,
+  isForeignIntake,
+  paymentRealizedFxDiff,
+  resolveBaseCurrency,
+  resolveIntakeAllocationNumbers,
+  roundRate,
+} from './currency';
+import { serviceReceiptForeignTotal } from './landedCost';
 
 export { diffDays, todayStr };
 
@@ -73,25 +84,186 @@ export const paidOfInvoice = (db: DatabaseSchema, s: Invoice): number => {
   );
 };
 
-export const intakeTotal = (p: Intake): number => {
+export const intakeForeignTotal = (p: Intake): number => {
   return r2((p.lines || []).reduce((a, l) => a + r2((+l.qty || 0) * (+l.cost || 0)), 0));
 };
 
-export const paidToIntake = (db: DatabaseSchema, p: Intake): number => {
+export const intakeTotal = (p: Intake, baseCurrency?: string): number => {
+  const foreign = intakeForeignTotal(p);
+  const rate = baseCurrency
+    ? intakeExchangeRate(p, baseCurrency)
+    : (Number(p?.exchangeRate) > 0 ? roundRate(p.exchangeRate) : 1);
+  return r2(foreign * rate);
+};
+
+export const paidToIntakeForeign = (db: DatabaseSchema, p: Intake): number => {
+  const baseCurrency = resolveBaseCurrency(db);
   return r2(
     (db.payments || []).reduce(
       (a, x) =>
         a +
         (x.allocs || [])
           .filter((t) => t.type === 'intake' && t.docId === p.id)
-          .reduce((y, t) => y + (+t.amount || 0), 0),
+          .reduce((y, t) => y + resolveIntakeAllocationNumbers(t, p, baseCurrency).foreignSettled, 0),
+      0
+    )
+  );
+};
+
+export const intakeForeignBalance = (db: DatabaseSchema, p: Intake): number => {
+  return r2(intakeForeignTotal(p) - paidToIntakeForeign(db, p));
+};
+
+export const paidToIntake = (db: DatabaseSchema, p: Intake): number => {
+  const baseCurrency = resolveBaseCurrency(db);
+  return r2(
+    (db.payments || []).reduce(
+      (a, x) =>
+        a +
+        (x.allocs || [])
+          .filter((t) => t.type === 'intake' && t.docId === p.id)
+          .reduce(
+            (y, t) => y + resolveIntakeAllocationNumbers(t, p, baseCurrency).bookedBaseRelieved,
+            0
+          ),
       0
     )
   );
 };
 
 export const intakeBalance = (db: DatabaseSchema, p: Intake): number => {
-  return r2(intakeTotal(p) - paidToIntake(db, p));
+  const baseCurrency = resolveBaseCurrency(db);
+  if (isForeignIntake(p, baseCurrency) && Math.abs(intakeForeignBalance(db, p)) <= 0.005) {
+    return 0;
+  }
+  return r2(intakeTotal(p, baseCurrency) - paidToIntake(db, p));
+};
+
+export const serviceReceiptTotal = (
+  sr: ServiceReceipt,
+  baseCurrency?: string
+): number => {
+  const foreign = serviceReceiptForeignTotal(sr);
+  const rate = baseCurrency
+    ? intakeExchangeRate(sr, baseCurrency)
+    : (Number(sr?.exchangeRate) > 0 ? roundRate(sr.exchangeRate) : 1);
+  return r2(foreign * rate);
+};
+
+export const paidToServiceReceiptForeign = (
+  db: DatabaseSchema,
+  sr: ServiceReceipt
+): number => {
+  const baseCurrency = resolveBaseCurrency(db);
+  return r2(
+    (db.payments || []).reduce(
+      (a, x) =>
+        a +
+        (x.allocs || [])
+          .filter((t) => t.type === 'service' && t.docId === sr.id)
+          .reduce(
+            (y, t) => y + resolveIntakeAllocationNumbers(t, sr, baseCurrency).foreignSettled,
+            0
+          ),
+      0
+    )
+  );
+};
+
+export const serviceReceiptForeignBalance = (
+  db: DatabaseSchema,
+  sr: ServiceReceipt
+): number => {
+  return r2(serviceReceiptForeignTotal(sr) - paidToServiceReceiptForeign(db, sr));
+};
+
+export const paidToServiceReceipt = (
+  db: DatabaseSchema,
+  sr: ServiceReceipt
+): number => {
+  const baseCurrency = resolveBaseCurrency(db);
+  return r2(
+    (db.payments || []).reduce(
+      (a, x) =>
+        a +
+        (x.allocs || [])
+          .filter((t) => t.type === 'service' && t.docId === sr.id)
+          .reduce(
+            (y, t) => y + resolveIntakeAllocationNumbers(t, sr, baseCurrency).bookedBaseRelieved,
+            0
+          ),
+      0
+    )
+  );
+};
+
+export const serviceReceiptBalance = (
+  db: DatabaseSchema,
+  sr: ServiceReceipt
+): number => {
+  const baseCurrency = resolveBaseCurrency(db);
+  if (
+    isForeignIntake(sr, baseCurrency) &&
+    Math.abs(serviceReceiptForeignBalance(db, sr)) <= 0.005
+  ) {
+    return 0;
+  }
+  return r2(serviceReceiptTotal(sr, baseCurrency) - paidToServiceReceipt(db, sr));
+};
+
+export interface NativeCurrencyBalance {
+  currency: string;
+  foreignBalance: number;
+  baseBalance: number;
+  isForeign: boolean;
+}
+
+export const supplierNativeBalances = (
+  db: DatabaseSchema,
+  providerId: string
+): NativeCurrencyBalance[] => {
+  const baseCurrency = resolveBaseCurrency(db);
+  const byCur = new Map<string, NativeCurrencyBalance>();
+  const addEntry = (cur: string, fBal: number, bBal: number, isFx: boolean) => {
+    if (Math.abs(fBal) <= 0.005 && Math.abs(bBal) <= 0.005) return;
+    const key = cur.toLowerCase();
+    const prev = byCur.get(key);
+    if (prev) {
+      prev.foreignBalance = r2(prev.foreignBalance + fBal);
+      prev.baseBalance = r2(prev.baseBalance + bBal);
+    } else {
+      byCur.set(key, {
+        currency: cur,
+        foreignBalance: fBal,
+        baseBalance: bBal,
+        isForeign: isFx,
+      });
+    }
+  };
+
+  (db.intakes || [])
+    .filter((p) => p.providerId === providerId)
+    .forEach((p) => {
+      addEntry(
+        intakeCurrency(p, baseCurrency),
+        intakeForeignBalance(db, p),
+        intakeBalance(db, p),
+        isForeignIntake(p, baseCurrency)
+      );
+    });
+
+  (db.serviceReceipts || [])
+    .filter((sr) => sr.providerId === providerId)
+    .forEach((sr) => {
+      addEntry(
+        intakeCurrency(sr, baseCurrency),
+        serviceReceiptForeignBalance(db, sr),
+        serviceReceiptBalance(db, sr),
+        isForeignIntake(sr, baseCurrency)
+      );
+    });
+
+  return Array.from(byCur.values());
 };
 
 export const invBalance = (db: DatabaseSchema, s: Invoice): number => {
@@ -270,12 +442,23 @@ export const custBalance = (db: DatabaseSchema, c: Customer | null | undefined):
       .filter((x) => x.customerId === id)
       .reduce((a, x) => a + retInvTotal(x), 0)
   );
+  const baseCurrency = resolveBaseCurrency(db);
   const intk = r2(
     (db.intakes || [])
       .filter((x) => x.providerId === id)
-      .reduce((a, x) => a + intakeTotal(x), 0)
+      .reduce((a, x) => a + intakeTotal(x, baseCurrency), 0)
   );
-  return r2(r2(+c.openingBalance || 0) + inv - payIn - rin - intk + payOut);
+  const srv = r2(
+    (db.serviceReceipts || [])
+      .filter((x) => x.providerId === id)
+      .reduce((a, x) => a + serviceReceiptTotal(x, baseCurrency), 0)
+  );
+  const fxDiffOut = r2(
+    (db.payments || [])
+      .filter((x) => x.customerId === id && x.dir === 'out')
+      .reduce((a, x) => a + paymentRealizedFxDiff(db, x), 0)
+  );
+  return r2(r2(+c.openingBalance || 0) + inv - payIn - rin - intk - srv + payOut - fxDiffOut);
 };
 
 export const custDiscountTotal = (db: DatabaseSchema, id: string): number => {
@@ -395,11 +578,24 @@ export function computeJournal(db: DatabaseSchema, from?: string, end?: string):
     const disc = r2(+p.disc || 0);
     const net = r2(amt + disc);
     if (p.dir === 'out') {
-      const lines = [
-        { acct: 'Accounts Payable', dr: net, cr: 0 },
-        { acct: payAcctName(p), dr: 0, cr: amt },
-      ];
-      if (disc > 0) lines.push({ acct: 'Settlement Discounts Received', dr: 0, cr: disc });
+      const fxDiff = paymentRealizedFxDiff(db, p); // >0 FX Loss, <0 FX Gain
+      const apCleared = r2(net - fxDiff);
+      const lines: { acct: string; dr: number; cr: number }[] = [];
+      if (Math.abs(apCleared) > 0.005) {
+        lines.push({ acct: 'Accounts Payable', dr: apCleared, cr: 0 });
+      }
+      if (fxDiff > 0.005) {
+        lines.push({ acct: 'Foreign Exchange Loss', dr: fxDiff, cr: 0 });
+      }
+      if (amt > 0.005) {
+        lines.push({ acct: payAcctName(p), dr: 0, cr: amt });
+      }
+      if (disc > 0) {
+        lines.push({ acct: 'Settlement Discounts Received', dr: 0, cr: disc });
+      }
+      if (fxDiff < -0.005) {
+        lines.push({ acct: 'Foreign Exchange Gain', dr: 0, cr: r2(-fxDiff) });
+      }
       push(p.date, p.no, `Payment to provider   ${getCustName(p.customerId)}`, lines);
     } else {
       const lines = [{ acct: payAcctName(p), dr: amt, cr: 0 }];
@@ -409,14 +605,27 @@ export function computeJournal(db: DatabaseSchema, from?: string, end?: string):
     }
   });
 
+  const baseCurrency = resolveBaseCurrency(db);
   (db.intakes || []).forEach((p) => {
     if (inR(p.date)) {
-      const tot = intakeTotal(p);
+      const tot = intakeTotal(p, baseCurrency);
       push(p.date, p.no, `Buying receipt   ${getCustName(p.providerId)}`, [
         { acct: 'Inventory', dr: tot, cr: 0 },
         { acct: 'Accounts Payable', dr: 0, cr: tot },
       ]);
     }
+  });
+
+  const existingIntakeIds = new Set((db.intakes || []).map((i) => i.id));
+  (db.serviceReceipts || []).forEach((sr) => {
+    if (!inR(sr.date)) return;
+    const tot = serviceReceiptTotal(sr, baseCurrency);
+    const hasLinkedIntakes = (sr.intakeIds || []).some((iid) => existingIntakeIds.has(iid));
+    const debitAcct = hasLinkedIntakes ? 'Inventory' : 'Operating Expenses';
+    push(sr.date, sr.no, `Service receipt   ${getCustName(sr.providerId)}`, [
+      { acct: debitAcct, dr: tot, cr: 0 },
+      { acct: 'Accounts Payable', dr: 0, cr: tot },
+    ]);
   });
 
   (db.disposals || [])
@@ -461,19 +670,24 @@ export function computeTrialBalance(
 ): { rows: { acct: string; dr: number; cr: number }[]; totals: { dr: number; cr: number } } {
   const journal = computeJournal(db, from, end);
   const agg: Record<string, { acct: string; dr: number; cr: number }> = {};
-  let drT = 0,
-    crT = 0;
   journal.forEach((e) =>
     e.lines.forEach((l) => {
       if (!agg[l.acct]) agg[l.acct] = { acct: l.acct, dr: 0, cr: 0 };
       agg[l.acct].dr = r2(agg[l.acct].dr + (+l.dr || 0));
       agg[l.acct].cr = r2(agg[l.acct].cr + (+l.cr || 0));
-      drT = r2(drT + (+l.dr || 0));
-      crT = r2(crT + (+l.cr || 0));
     })
   );
-  const rows = Object.keys(agg).map((k) => agg[k]);
-  const diff = r2(drT - crT);
+  const rows: { acct: string; dr: number; cr: number }[] = [];
+  Object.keys(agg).forEach((k) => {
+    const net = r2(agg[k].dr - agg[k].cr);
+    if (Math.abs(net) <= 0.005) return;
+    rows.push({
+      acct: k,
+      dr: net > 0 ? net : 0,
+      cr: net < 0 ? r2(-net) : 0,
+    });
+  });
+  const diff = r2(rows.reduce((a, r) => r2(a + r.dr - r.cr), 0));
   if (Math.abs(diff) > 0.005) {
     if (diff > 0) rows.push({ acct: 'Opening Balance Difference', dr: 0, cr: diff });
     else rows.push({ acct: 'Opening Balance Difference', dr: r2(-diff), cr: 0 });
@@ -513,18 +727,59 @@ export function computePnL(
       .filter((s) => inR(s.date))
       .forEach((s) => {
         revenue = r2(revenue + invoiceTotal(s, db.settings.taxRate));
+        const linkedDeliveries = (db.deliveries || []).filter((d) => d.invoiceId === s.id);
+        const delChunksByItem = new Map<string, { qty: number; cost: number }[]>();
+        linkedDeliveries.forEach((d) => {
+          (d.lines || []).forEach((dl) => {
+            if (!dl.itemId || (+dl.qty || 0) <= 0) return;
+            const list = delChunksByItem.get(dl.itemId) || [];
+            list.push({ qty: +dl.qty || 0, cost: Number(dl.cost) || 0 });
+            delChunksByItem.set(dl.itemId, list);
+          });
+        });
+
         s.lines.forEach((l) => {
           const it = db.items.find((i) => i.id === l.itemId) || { cost: 0 };
-          cogs = r2(cogs + r2((+l.qty || 0) * (+it.cost || 0)));
+          let remQty = r2(+l.qty || 0);
+          if (l.itemId && delChunksByItem.has(l.itemId)) {
+            const chunks = delChunksByItem.get(l.itemId)!;
+            for (const ch of chunks) {
+              if (remQty <= 0.005) break;
+              if (ch.qty <= 0.005) continue;
+              const take = Math.min(remQty, ch.qty);
+              const unitCost = ch.cost > 0 ? ch.cost : (+(l.cost ?? 0) || +it.cost || 0);
+              cogs = r2(cogs + r2(take * unitCost));
+              ch.qty = r2(ch.qty - take);
+              remQty = r2(remQty - take);
+            }
+          }
+          if (remQty > 0.005) {
+            const fallbackCost =
+              l.cost !== undefined && Number(l.cost) > 0 ? Number(l.cost) : (+it.cost || 0);
+            cogs = r2(cogs + r2(remQty * fallbackCost));
+          }
         });
       });
   }
+
+  const baseCurrency = resolveBaseCurrency(db);
+  const existingIntakeIds = new Set((db.intakes || []).map((i) => i.id));
+  const unlinkedServiceOpex = r2(
+    (db.serviceReceipts || [])
+      .filter(
+        (sr) =>
+          inR(sr.date) &&
+          !(sr.intakeIds || []).some((iid) => existingIntakeIds.has(iid))
+      )
+      .reduce((a, sr) => a + serviceReceiptTotal(sr, baseCurrency), 0)
+  );
 
   let returns = 0;
   let discGiven = 0;
   let writeoffs = 0;
   const opex = r2(
-    (db.expenses || []).filter((e) => inR(e.date)).reduce((a, e) => a + (+e.amount || 0), 0)
+    (db.expenses || []).filter((e) => inR(e.date)).reduce((a, e) => a + (+e.amount || 0), 0) +
+      unlinkedServiceOpex
   );
 
   (db.returnInvoices || [])
@@ -554,14 +809,39 @@ export function computePnL(
       writeoffs = r2(writeoffs + (+b.loss || 0));
     });
 
+  let fxGain = 0;
+  let fxLoss = 0;
+  (db.payments || [])
+    .filter((p) => inR(p.date) && p.dir === 'out')
+    .forEach((p) => {
+      const diff = paymentRealizedFxDiff(db, p);
+      if (diff > 0.005) fxLoss = r2(fxLoss + diff);
+      else if (diff < -0.005) fxGain = r2(fxGain + r2(-diff));
+    });
+  const netFx = r2(fxGain - fxLoss);
+
   const net = r2(revenue - returns);
   const gross = r2(net - cogs);
-  const netIncome = r2(gross - discGiven - writeoffs - opex);
-  return { revenue, returns, net, cogs, gross, discGiven, writeoffs, opex, netIncome };
+  const netIncome = r2(gross - discGiven - writeoffs - opex + netFx);
+  return {
+    revenue,
+    returns,
+    net,
+    cogs,
+    gross,
+    discGiven,
+    writeoffs,
+    opex,
+    fxGain,
+    fxLoss,
+    netFx,
+    netIncome,
+  };
 }
 
 export function computeBalanceSheet(db: DatabaseSchema, end?: string) {
   const le = (d?: string) => !end || (d || '') <= end;
+  const baseCurrency = resolveBaseCurrency(db);
   const opening = r2(db.customers.reduce((a, c) => a + (+c.openingBalance || 0), 0));
   const inv = r2(
     (db.invoices || []).filter((s) => le(s.date)).reduce((a, s) => a + invoiceTotal(s, db.settings.taxRate), 0)
@@ -575,12 +855,18 @@ export function computeBalanceSheet(db: DatabaseSchema, end?: string) {
   const payOut = r2(payOutA.reduce((a, p) => a + (+p.amount || 0), 0));
   const discIn = r2(payInA.reduce((a, p) => a + (+p.disc || 0), 0));
   const discOut = r2(payOutA.reduce((a, p) => a + (+p.disc || 0), 0));
+  const fxDiffOut = r2(payOutA.reduce((a, p) => a + paymentRealizedFxDiff(db, p), 0));
   const intk = r2(
-    (db.intakes || []).filter((p) => le(p.date)).reduce((a, p) => a + intakeTotal(p), 0)
+    (db.intakes || []).filter((p) => le(p.date)).reduce((a, p) => a + intakeTotal(p, baseCurrency), 0)
+  );
+  const srvTotal = r2(
+    (db.serviceReceipts || [])
+      .filter((sr) => le(sr.date))
+      .reduce((a, sr) => a + serviceReceiptTotal(sr, baseCurrency), 0)
   );
 
   const ar = r2(opening + inv - rin - payIn - discIn);
-  const ap = r2(intk - payOut - discOut);
+  const ap = r2(intk + srvTotal - payOut - discOut + fxDiffOut);
   const cash = r2(
     (db.accounts || [])
       .filter((a) => a.type !== 'cheques')

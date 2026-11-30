@@ -4,6 +4,11 @@ import { Modal } from '../common/Modal';
 import { AutoCompleteBox } from '../common/AutoCompleteBox';
 import { r2, todayStr, addDays, uid } from '../../utils/formatters';
 import { CHECK_STATUSES } from '../../data/constants';
+import {
+  canReceivePayment,
+  formatAccountTypeLabel,
+  resolveAccountType,
+} from '../../utils/accountRoles';
 import type { CheckDoc } from '../../types';
 
 interface CheckModalProps {
@@ -24,18 +29,28 @@ export const CheckModal: React.FC<CheckModalProps> = ({ isOpen, onClose, check }
     });
   }, [check, isOpen]);
 
-  const custAcRows = db.customers.map((c) => ({
-    id: c.id,
-    label: c.name,
-    sub: c.phone || '',
-    code: c.phone || '',
-  }));
+  const custAcRows = db.customers
+    .filter((c) => canReceivePayment(c))
+    .map((c) => {
+      const role = resolveAccountType(c);
+      const roleNote = role !== 'customer' ? `   ${t(formatAccountTypeLabel(role))}` : '';
+      return {
+        id: c.id,
+        label: c.name,
+        sub: `${c.phone || ''}${roleNote}`.trim(),
+        code: c.phone || '',
+      };
+    });
 
   const selectedCustomer = db.customers.find((c) => c.id === draft.customerId);
 
   const handleSave = () => {
     if (!draft.customerId) {
-      toastMsg('Choose a customer', 'error');
+      toastMsg(t('Choose a customer'), 'error');
+      return;
+    }
+    if (!canReceivePayment(selectedCustomer)) {
+      toastMsg(t('This account is not allowed to receive payments'), 'error');
       return;
     }
     if (!draft.checkNo) {

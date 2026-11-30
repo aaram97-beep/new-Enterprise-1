@@ -11,9 +11,29 @@ import {
   intakeTotal,
   paidToIntake,
   intakeBalance,
+  intakeForeignTotal,
+  paidToIntakeForeign,
+  intakeForeignBalance,
+  serviceReceiptTotal,
+  paidToServiceReceipt,
+  serviceReceiptBalance,
+  paidToServiceReceiptForeign,
+  serviceReceiptForeignBalance,
+  supplierNativeBalances,
   custBalance,
   custDiscountTotal,
 } from './calculations';
+import {
+  resolveBaseCurrency,
+  isForeignIntake,
+  intakeCurrency,
+  intakeExchangeRate,
+  fmtWithCurrency,
+} from './currency';
+import {
+  computeIntakeLandedSummary,
+  serviceReceiptForeignTotal,
+} from './landedCost';
 import { getGlobalTrackFlags } from './tracking';
 import { tx } from './translations';
 
@@ -47,11 +67,12 @@ export function prCustomerBox(db: DatabaseSchema, id: string, label = 'Customer'
   `;
 }
 
-export function prFoot(db: DatabaseSchema, text: string) {
+export function prFoot(db: DatabaseSchema, text: string, currencyOverride?: string) {
   const s = db.settings;
+  const curLabel = currencyOverride ?? s.currency;
   return `
     <div class="foot">
-      ${esc(text || '')}${s.currency ? ' • Amounts in ' + esc(s.currency) : ''}
+      ${esc(text || '')}${curLabel ? ' • Amounts in ' + esc(curLabel) : ''}
     </div>
   `;
 }
@@ -493,28 +514,131 @@ export function generateDocumentHtml(type: string, doc: any, db: DatabaseSchema)
   } else if (type === 'intake') {
     docTitle = 'Buying Receipt';
     const p = doc;
-    let t = `<div class="pr-table-wrap"><table><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Unit Cost</th><th class="num">Total</th></tr></thead><tbody>`;
+    const baseCur = resolveBaseCurrency(db);
+    const isFx = isForeignIntake(p, baseCur);
+    const cur = intakeCurrency(p, baseCur);
+    const rate = intakeExchangeRate(p, baseCur);
+    const fTotal = intakeForeignTotal(p);
+    const fPaid = paidToIntakeForeign(db, p);
+    const fBal = intakeForeignBalance(db, p);
+    const bTotal = intakeTotal(p, baseCur);
+    const bPaid = paidToIntake(db, p);
+    const bBal = intakeBalance(db, p);
+
+    let t = `<div class="pr-table-wrap"><table><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Unit Cost (${esc(cur)})</th><th class="num">Total (${esc(cur)})</th></tr></thead><tbody>`;
     p.lines.forEach((l: any) => {
-      t += `<tr><td>${esc(itemName(l.itemId))}</td><td class="num">${l.qty}</td><td class="num">${fmt(l.cost)}</td><td class="num">${fmt(r2((+l.qty || 0) * (+l.cost || 0)))}</td></tr>`;
+      t += `<tr><td>${esc(itemName(l.itemId))}</td><td class="num">${l.qty}</td><td class="num">${isFx ? fmtWithCurrency(l.cost, cur) : fmt(l.cost)}</td><td class="num">${isFx ? fmtWithCurrency(r2((+l.qty || 0) * (+l.cost || 0)), cur) : fmt(r2((+l.qty || 0) * (+l.cost || 0)))}</td></tr>`;
     });
     t += `</tbody></table></div>`;
     let tot = `
     <div class="tot-container">
       <table class="tot">
-        <tr><td class="tot-label">TOTAL</td><td class="num">${fmt(intakeTotal(p))}</td></tr>
-        <tr><td class="tot-label muted">Paid</td><td class="num muted">${fmt(paidToIntake(db, p))}</td></tr>
-        <tr class="grand"><td class="tot-label">BALANCE OWED</td><td class="num">${fmt(intakeBalance(db, p))}</td></tr>
+        <tr><td class="tot-label">TOTAL</td><td class="num">${isFx ? fmtWithCurrency(fTotal, cur) : fmt(bTotal)}</td></tr>
+        <tr><td class="tot-label muted">Paid</td><td class="num muted">${isFx ? fmtWithCurrency(fPaid, cur) : fmt(bPaid)}</td></tr>
+        <tr class="grand"><td class="tot-label">BALANCE OWED</td><td class="num">${isFx ? fmtWithCurrency(fBal, cur) : fmt(bBal)}</td></tr>
+        ${
+          isFx
+            ? `<tr><td class="tot-label muted">Base equivalent (${esc(baseCur)} @ ${rate})</td><td class="num muted">${fmtWithCurrency(bTotal, baseCur)}</td></tr>
+               <tr><td class="tot-label muted">Base balance (${esc(baseCur)})</td><td class="num muted">${fmtWithCurrency(bBal, baseCur)}</td></tr>`
+            : ''
+        }
       </table>
     </div>`;
+
+    const landed = computeIntakeLandedSummary(p, db.intakes, db.serviceReceipts || [], baseCur);
+    const lateNotices = Array.isArray(p.lateCostNotices) ? p.lateCostNotices : [];
+    const landedHtml =
+      landed.attachedServices.length > 0
+        ? `<div class="box" style="margin-top:10px;margin-bottom:12px;font-size:11px;background:#f0fdfa;border:1px solid #99f6e4;padding:8px 12px;border-radius:6px;">
+            <div style="font-weight:700;color:#115e59;margin-bottom:4px;">Attached Shipping & Service Costs (Landed Total: ${esc(fmtWithCurrency(landed.landedTotal, baseCur))})</div>
+            ${landed.attachedServices
+              .map((as) => {
+                const sp = db.customers.find((c) => c.id === as.serviceReceipt.providerId);
+                return `<div>• ${esc(as.serviceReceipt.no)} (${esc(sp?.name || 'Service')}): +${esc(fmtWithCurrency(as.allocatedToThisIntake, baseCur))}</div>`;
+              })
+              .join('')}
+          </div>`
+        : '';
+    const noticesHtml =
+      lateNotices.length > 0
+        ? `<div class="box" style="margin-top:8px;margin-bottom:12px;font-size:11px;background:#fffbeb;border:1px solid #fcd34d;padding:8px 12px;border-radius:6px;color:#92400e;">
+            <div style="font-weight:700;margin-bottom:4px;">Accountant Late Shipping Cost Notices</div>
+            ${lateNotices.map((n: any) => `<div>• ${esc(n.message)}</div>`).join('')}
+          </div>`
+        : '';
 
     html =
       prHead(db, 'Buying Receipt', p) +
       `<div class="meta">${prCustomerBox(db, p.providerId, 'Provider')}` +
-      `<div class="box"><div class="lbl">Destination branch</div><b>${esc(branchName(p.branchId))}</b><div>Goods on the way until arrival</div>${p.note ? '<div>' + esc(p.note) + '</div>' : ''}</div></div>` +
+      `<div class="box"><div class="lbl">Destination branch</div><b>${esc(branchName(p.branchId))}</b><div>Goods on the way until arrival</div>${
+        isFx ? `<div>Currency: <b>${esc(cur)}</b> (1 ${esc(cur)} = ${rate} ${esc(baseCur)})</div>` : ''
+      }${p.note ? '<div>' + esc(p.note) + '</div>' : ''}</div></div>` +
       t +
       tot +
+      landedHtml +
+      noticesHtml +
       `<div class="sign"><div>Provider signature</div><div>Authorized by us</div></div>` +
-      prFoot(db, 'Buying receipt • payable owed to provider; goods enter stock on arrival.');
+      prFoot(
+        db,
+        'Buying receipt • payable owed to provider; goods enter stock on arrival.',
+        isFx ? `${cur} (booked in ${baseCur})` : undefined
+      );
+  } else if (type === 'service') {
+    docTitle = 'Service Receipt';
+    const srv = doc;
+    const baseCur = resolveBaseCurrency(db);
+    const isFx = isForeignIntake(srv, baseCur);
+    const cur = intakeCurrency(srv, baseCur);
+    const rate = intakeExchangeRate(srv, baseCur);
+    const fTotal = serviceReceiptForeignTotal(srv);
+    const fPaid = paidToServiceReceiptForeign(db, srv);
+    const fBal = serviceReceiptForeignBalance(db, srv);
+    const bTotal = serviceReceiptTotal(srv, baseCur);
+    const bPaid = paidToServiceReceipt(db, srv);
+    const bBal = serviceReceiptBalance(db, srv);
+
+    const linkedIntakes = (srv.intakeIds || [])
+      .map((iid: string) => db.intakes.find((i) => i.id === iid)?.no || iid)
+      .filter(Boolean);
+
+    let t = `<div class="pr-table-wrap"><table><thead><tr><th>Description / Service Fee</th><th class="num">Amount (${esc(cur)})</th></tr></thead><tbody>`;
+    (srv.lines || []).forEach((l: any) => {
+      t += `<tr><td>${esc(l.description || 'Service fee')}</td><td class="num">${isFx ? fmtWithCurrency(l.amount, cur) : fmt(l.amount)}</td></tr>`;
+    });
+    t += `</tbody></table></div>`;
+    const tot = `
+    <div class="tot-container">
+      <table class="tot">
+        <tr><td class="tot-label">TOTAL</td><td class="num">${isFx ? fmtWithCurrency(fTotal, cur) : fmt(bTotal)}</td></tr>
+        <tr><td class="tot-label muted">Paid</td><td class="num muted">${isFx ? fmtWithCurrency(fPaid, cur) : fmt(bPaid)}</td></tr>
+        <tr class="grand"><td class="tot-label">BALANCE OWED</td><td class="num">${isFx ? fmtWithCurrency(fBal, cur) : fmt(bBal)}</td></tr>
+        ${
+          isFx
+            ? `<tr><td class="tot-label muted">Base equivalent (${esc(baseCur)} @ ${rate})</td><td class="num muted">${fmtWithCurrency(bTotal, baseCur)}</td></tr>
+               <tr><td class="tot-label muted">Base balance (${esc(baseCur)})</td><td class="num muted">${fmtWithCurrency(bBal, baseCur)}</td></tr>`
+            : ''
+        }
+      </table>
+    </div>`;
+
+    html =
+      prHead(db, 'Service Receipt', srv) +
+      `<div class="meta">${prCustomerBox(db, srv.providerId, 'Service Provider')}` +
+      `<div class="box"><div class="lbl">Details</div><b>${esc(branchName(srv.branchId))}</b>` +
+      `<div>Allocation: <b>${srv.allocationMethod === 'qty' ? 'By Qty (per unit)' : 'By Value (proportional)'}</b></div>` +
+      `<div>Linked Purchases: <b>${linkedIntakes.length ? esc(linkedIntakes.join(', ')) : 'Unlinked (Operating Expense)'}</b></div>` +
+      `${isFx ? `<div>Currency: <b>${esc(cur)}</b> (1 ${esc(cur)} = ${rate} ${esc(baseCur)})</div>` : ''}` +
+      `${srv.note ? '<div>' + esc(srv.note) + '</div>' : ''}</div></div>` +
+      t +
+      tot +
+      `<div class="sign"><div>Service provider signature</div><div>Authorized by us</div></div>` +
+      prFoot(
+        db,
+        linkedIntakes.length
+          ? 'Service receipt • capitalized into landed inventory cost of linked purchases.'
+          : 'Service receipt • recorded as operating expense.',
+        isFx ? `${cur} (booked in ${baseCur})` : undefined
+      );
   } else if (type === 'arrival') {
     docTitle = 'Arrival Note';
     const a = doc;
@@ -600,10 +724,17 @@ export function buildStatementHtml(db: DatabaseSchema, customerId: string, rows:
     t += `<tr><td class="nowrap">${esc(r.date || '')}</td><td class="nowrap">${esc(r.type)}</td><td class="nowrap">${esc(r.no)}</td><td style="min-width:140px;">${esc(r.details)}</td><td class="num">${r.debit > 0 ? fmt(r.debit) : ''}</td><td class="num">${r.credit > 0 ? fmt(r.credit) : ''}</td><td class="num">${fmt(r.bal)}</td></tr>`;
   });
   t += `</tbody></table></div>`;
+  const nativeForeign = supplierNativeBalances(db, c.id).filter((b) => b.isForeign);
   const tot = `
   <div class="tot-container">
     <table class="tot">
       <tr class="grand"><td class="tot-label">TOTAL OWED</td><td class="num">${fmt(custBalance(db, c))}</td></tr>
+      ${nativeForeign
+        .map(
+          (b) =>
+            `<tr><td class="tot-label muted">Foreign payable (${esc(b.currency)})</td><td class="num muted">${esc(fmtWithCurrency(b.foreignBalance, b.currency))}</td></tr>`
+        )
+        .join('')}
     </table>
   </div>`;
 

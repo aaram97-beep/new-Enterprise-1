@@ -45,6 +45,7 @@
         "PAY": { "type": "integer" },
         "MTR": { "type": "integer" },
         "EXP": { "type": "integer" },
+        "SRV": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -113,6 +114,8 @@
         "address": { "type": "string", "maxLength": 300 },
         "openingBalance": { "type": "number" },
         "isProvider": { "type": "boolean" },
+        "accountType": { "type": "string", "enum": ["customer", "provider", "both", "service"] },
+        "allowedMoneyMoves": { "type": "string", "enum": ["making", "receiving", "both"] },
         "note": { "type": "string", "maxLength": 500 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -153,6 +156,8 @@
         "expiry": { "type": "string", "maxLength": 32 },
         "qty": { "type": "number" },
         "cost": { "type": "number" },
+        "arrivalId": { "type": "string" },
+        "intakeId": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -249,11 +254,38 @@
         "branchId": { "type": "string" },
         "note": { "type": "string" },
         "total": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 20 },
+        "exchangeRate": { "type": "number" },
+        "foreignTotal": { "type": "number" },
         "lines": { "type": "array" },
+        "lateCostNotices": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "no", "date", "providerId", "branchId", "total", "lines", "createdAt", "updatedAt"]
+    },
+    "ServiceReceipt": {
+      "title": "ServiceReceipt",
+      "description": "Shipping, customs, or logistics service receipt optionally linked to one or more buying receipts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "no": { "type": "string" },
+        "date": { "type": "string" },
+        "providerId": { "type": "string" },
+        "branchId": { "type": "string" },
+        "note": { "type": "string" },
+        "currency": { "type": "string", "maxLength": 20 },
+        "exchangeRate": { "type": "number" },
+        "foreignTotal": { "type": "number" },
+        "total": { "type": "number" },
+        "allocationMethod": { "type": "string", "enum": ["value", "qty"] },
+        "intakeIds": { "type": "array", "items": { "type": "string" } },
+        "lines": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "no", "date", "providerId", "branchId", "total", "allocationMethod", "intakeIds", "lines", "createdAt", "updatedAt"]
     },
     "Arrival": {
       "title": "Arrival",
@@ -462,6 +494,7 @@
     "/returnInvoices/{creditNoteId}": { "schema": { "$ref": "#/entities/ReturnInvoice" }, "description": "Return credit notes." },
     "/intakes/{intakeId}": { "schema": { "$ref": "#/entities/Intake" }, "description": "Supplier buying receipts." },
     "/arrivals/{arrivalId}": { "schema": { "$ref": "#/entities/Arrival" }, "description": "Goods arrival notes." },
+    "/serviceReceipts/{serviceReceiptId}": { "schema": { "$ref": "#/entities/ServiceReceipt" }, "description": "Shipping & service receipts." },
     "/payments/{paymentId}": { "schema": { "$ref": "#/entities/Payment" }, "description": "Payment vouchers." },
     "/checks/{checkId}": { "schema": { "$ref": "#/entities/CheckDoc" }, "description": "Checks in hand." },
     "/transfers/{transferId}": { "schema": { "$ref": "#/entities/Transfer" }, "description": "Inter-branch stock transfers." },

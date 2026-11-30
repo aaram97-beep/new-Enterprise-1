@@ -5,6 +5,7 @@ import type {
   ReturnSlip,
   ReturnInvoice,
   Intake,
+  ServiceReceipt,
   Arrival,
   Barter,
   CheckDoc,
@@ -96,7 +97,7 @@ export const CHECK_STATUSES = ['received', 'deposited', 'cleared', 'bounced', 'o
 
 export const IMPORT_KINDS = [
   { id: 'items', label: 'Item Catalog', hint: 'name, SKU, price, cost, company, group, barcode, reorder' },
-  { id: 'customers', label: 'Customers (opening balances)', hint: 'name, phone, address, opening balance, provider flag' },
+  { id: 'customers', label: 'Customers (opening balances)', hint: 'name, phone, address, opening balance, account type, money moves' },
   { id: 'stock', label: 'Warehouse Stock', hint: 'item (SKU, name or barcode), branch, quantity, cost, batch, expiry' },
 ];
 
@@ -124,6 +125,8 @@ export const IMPORT_FIELDS: Record<string, ImportFieldDef[]> = {
     { key: 'phone', label: 'Phone', req: false, matches: ['phone', 'mobile', 'tel', 'الهاتف'] },
     { key: 'address', label: 'Address', req: false, matches: ['address', 'location', 'العنوان'] },
     { key: 'openingBalance', label: 'Opening balance', req: false, matches: ['opening', 'balance', 'الافتتاحي'] },
+    { key: 'accountType', label: 'Account Type', req: false, matches: ['accounttype', 'account type', 'role', 'type', 'نوع الحساب'] },
+    { key: 'allowedMoneyMoves', label: 'Money Moves Allowed', req: false, matches: ['allowedmoneymoves', 'money moves', 'moneymoves', 'payment rule', 'الحركات المالية'] },
     { key: 'provider', label: 'Is provider (yes/no)', req: false, matches: ['provider', 'supplier', 'vendor', 'مورد'] },
   ],
   stock: [
@@ -204,6 +207,19 @@ export const blankIntake = (): Intake => ({
   lines: [{ itemId: '', qty: 1, cost: 0, code: '' }],
 });
 
+export const blankServiceReceipt = (): ServiceReceipt => ({
+  id: '',
+  no: '',
+  providerId: '',
+  branchId: '',
+  date: todayStr(),
+  intakeIds: [],
+  allocationMethod: 'value',
+  note: '',
+  total: 0,
+  lines: [{ description: '', amount: 0 }],
+});
+
 export const blankArrival = (): Arrival => ({
   id: '',
   no: '',
@@ -281,6 +297,8 @@ export const blankCustomer = (): Customer => ({
   address: '',
   openingBalance: 0,
   isProvider: false,
+  accountType: 'customer',
+  allowedMoneyMoves: 'both',
 });
 
 export const blankUser = (): User => ({

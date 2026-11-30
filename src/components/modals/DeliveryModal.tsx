@@ -42,12 +42,17 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({ isOpen, onClose, d
     if (delivery.lines && delivery.lines.length > 0) {
       setLineBatches(
         delivery.lines.map((l) => {
-          const s = db.stocks.find(
-            (x) =>
-              x.itemId === l.itemId &&
-              x.branchId === delivery.branchId &&
-              (x.batchNo || '') === (l.batchNo || '')
-          );
+          const s =
+            (l.stockId ? db.stocks.find((x) => x.id === l.stockId) : undefined) ||
+            db.stocks.find(
+              (x) =>
+                x.itemId === l.itemId &&
+                x.branchId === delivery.branchId &&
+                (x.batchNo || '') === (l.batchNo || '') &&
+                (x.expiry || '') === (l.expiry || '') &&
+                (!l.arrivalId || x.arrivalId === l.arrivalId) &&
+                (!l.intakeId || x.intakeId === l.intakeId)
+            );
           return { itemId: l.itemId, stockId: s ? s.id : '', qty: l.qty };
         })
       );
@@ -112,12 +117,17 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({ isOpen, onClose, d
   const oldByStock: Record<string, number> = {};
   if (oldDelivery) {
     oldDelivery.lines.forEach((l) => {
-      const s = db.stocks.find(
-        (x) =>
-          x.itemId === l.itemId &&
-          x.branchId === oldDelivery.branchId &&
-          (x.batchNo || '') === (l.batchNo || '')
-      );
+      const s =
+        (l.stockId ? db.stocks.find((x) => x.id === l.stockId) : undefined) ||
+        db.stocks.find(
+          (x) =>
+            x.itemId === l.itemId &&
+            x.branchId === oldDelivery.branchId &&
+            (x.batchNo || '') === (l.batchNo || '') &&
+            (x.expiry || '') === (l.expiry || '') &&
+            (!l.arrivalId || x.arrivalId === l.arrivalId) &&
+            (!l.intakeId || x.intakeId === l.intakeId)
+        );
       if (s) oldByStock[s.id] = r2((oldByStock[s.id] || 0) + (+l.qty || 0));
     });
   }
@@ -303,7 +313,10 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({ isOpen, onClose, d
     // Revert old lines if updating
     if (oldDelivery) {
       oldDelivery.lines.forEach((l) =>
-        addStock(l.itemId, oldDelivery.branchId, l.batchNo, l.expiry, l.qty, l.cost)
+        addStock(l.itemId, oldDelivery.branchId, l.batchNo, l.expiry, l.qty, l.cost, {
+          arrivalId: l.arrivalId,
+          intakeId: l.intakeId,
+        })
       );
     }
 
@@ -321,6 +334,9 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({ isOpen, onClose, d
         batchNo: tRes.batchNo,
         expiry: tRes.expiry,
         cost: tRes.cost,
+        stockId: l.stockId,
+        ...(tRes.arrivalId ? { arrivalId: tRes.arrivalId } : {}),
+        ...(tRes.intakeId ? { intakeId: tRes.intakeId } : {}),
       });
     }
 

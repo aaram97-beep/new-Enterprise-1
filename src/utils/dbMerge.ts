@@ -13,6 +13,7 @@ const MERGEABLE_ENTITY_COLLECTIONS = [
   'returnInvoices',
   'intakes',
   'arrivals',
+  'serviceReceipts',
   'payments',
   'checks',
   'transfers',

@@ -162,3 +162,104 @@ export const trackingModeLabel = (mode: TrackingMode): string => {
       return 'Lot & Expiry Date';
   }
 };
+
+export interface TrackingLineInput {
+  batchNo?: string | null;
+  expiry?: string | null;
+}
+
+export type TrackingValidationResult =
+  | {
+      ok: true;
+      batchNo: string;
+      expiry: string;
+    }
+  | {
+      ok: false;
+      missingLot: boolean;
+      missingExpiry: boolean;
+      message: string;
+    };
+
+export const validateTrackingLine = (
+  settings: Pick<Settings, 'lotExpiryMode' | 'trackBatchExpiry'> | null | undefined,
+  item: (ItemTrackingInput & { name?: string }) | null | undefined,
+  line: TrackingLineInput,
+  t: (s: string) => string = (s) => s
+): TrackingValidationResult => {
+  const eff = resolveItemTracking(settings, item);
+  const cleanBatch = eff.trackLot ? String(line.batchNo ?? '').trim() : '';
+  const cleanExpiry = eff.trackExpiry ? String(line.expiry ?? '').trim() : '';
+
+  const missingLot = eff.trackLot && !cleanBatch;
+  const missingExpiry = eff.trackExpiry && !cleanExpiry;
+
+  if (missingLot || missingExpiry) {
+    const itemName = item?.name || t('Item');
+    if (missingLot && missingExpiry) {
+      return {
+        ok: false,
+        missingLot,
+        missingExpiry,
+        message: `${t('Lot number and expiry date are required for')} ${itemName}`,
+      };
+    }
+    if (missingLot) {
+      return {
+        ok: false,
+        missingLot,
+        missingExpiry,
+        message: `${t('Lot / batch number is required for')} ${itemName}`,
+      };
+    }
+    return {
+      ok: false,
+      missingLot,
+      missingExpiry,
+      message: `${t('Expiry date is required for')} ${itemName}`,
+    };
+  }
+
+  return {
+    ok: true,
+    batchNo: cleanBatch,
+    expiry: cleanExpiry,
+  };
+};
+
+export const validateTrackingLines = <
+  T extends TrackingLineInput & { itemId?: string | null; qty?: number }
+>(
+  settings: Pick<Settings, 'lotExpiryMode' | 'trackBatchExpiry'> | null | undefined,
+  items: (ItemTrackingInput & { id: string; name?: string })[],
+  lines: T[],
+  t: (s: string) => string = (s) => s
+):
+  | { ok: true }
+  | {
+      ok: false;
+      index: number;
+      itemId: string;
+      missingLot: boolean;
+      missingExpiry: boolean;
+      message: string;
+    } => {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.itemId) continue;
+    if (line.qty !== undefined && Number(line.qty) <= 0.005) continue;
+    const item = items.find((x) => x.id === line.itemId);
+    const res = validateTrackingLine(settings, item, line, t);
+    if (!res.ok) {
+      return {
+        ok: false,
+        index: i,
+        itemId: line.itemId,
+        missingLot: res.missingLot,
+        missingExpiry: res.missingExpiry,
+        message: res.message,
+      };
+    }
+  }
+  return { ok: true };
+};

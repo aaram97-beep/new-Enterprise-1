@@ -1,6 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
-import { importNum, importBool, importExpiry } from '../utils/exportImport.ts';
+import { importNum, importBool, importExpiry, prepareStockImportTracking } from '../utils/exportImport.ts';
+import { validateTrackingLine } from '../utils/tracking.ts';
 
 describe('Import Utilities', () => {
   test('importNum parses formatted and clean numbers', () => {
@@ -52,5 +53,114 @@ describe('Import Utilities', () => {
 
     assert.ok(colBranch);
     assert.strictEqual(colBranch.id, 'b1');
+  });
+
+  test('stock import tracking validation rejects rows missing required lot or expiry and respects item overrides', () => {
+    const trackedItem = { id: 'i1', name: 'Amoxicillin 500mg', trackingMode: 'global' as const };
+    const untrackedItem = { id: 'i2', name: 'Syringe', trackingMode: 'none' as const, batch: false };
+
+    // Both mode: missing lot or missing expiry fails
+    assert.strictEqual(
+      validateTrackingLine({ lotExpiryMode: 'both' }, trackedItem, {
+        batchNo: '',
+        expiry: importExpiry('2027-05-01'),
+      }).ok,
+      false
+    );
+    assert.strictEqual(
+      validateTrackingLine({ lotExpiryMode: 'both' }, trackedItem, {
+        batchNo: 'LOT-10',
+        expiry: importExpiry(''),
+      }).ok,
+      false
+    );
+
+    // Valid both
+    assert.deepStrictEqual(
+      validateTrackingLine({ lotExpiryMode: 'both' }, trackedItem, {
+        batchNo: ' LOT-10 ',
+        expiry: importExpiry('2027-05-01'),
+      }),
+      { ok: true, batchNo: 'LOT-10', expiry: '2027-05-01' }
+    );
+
+    // Lot-only mode: missing lot fails, empty expiry passes
+    assert.strictEqual(
+      validateTrackingLine({ lotExpiryMode: 'lot' }, trackedItem, {
+        batchNo: '',
+        expiry: '',
+      }).ok,
+      false
+    );
+    assert.deepStrictEqual(
+      validateTrackingLine({ lotExpiryMode: 'lot' }, trackedItem, {
+        batchNo: 'LOT-11',
+        expiry: '',
+      }),
+      { ok: true, batchNo: 'LOT-11', expiry: '' }
+    );
+
+    // Expiry-only mode: missing expiry fails, empty lot passes
+    assert.strictEqual(
+      validateTrackingLine({ lotExpiryMode: 'expiry' }, trackedItem, {
+        batchNo: '',
+        expiry: '',
+      }).ok,
+      false
+    );
+    assert.deepStrictEqual(
+      validateTrackingLine({ lotExpiryMode: 'expiry' }, trackedItem, {
+        batchNo: '',
+        expiry: importExpiry('2028-01-01'),
+      }),
+      { ok: true, batchNo: '', expiry: '2028-01-01' }
+    );
+
+    // Per-item 'none' override imports cleanly without lot/expiry
+    assert.deepStrictEqual(
+      validateTrackingLine({ lotExpiryMode: 'both' }, untrackedItem, {
+        batchNo: '',
+        expiry: '',
+      }),
+      { ok: true, batchNo: '', expiry: '' }
+    );
+  });
+
+  test('prepareStockImportTracking blocks empty required lot/expiry and normalizes valid import rows', () => {
+    const trackedItem = { id: 'i1', name: 'Amoxicillin 500mg', trackingMode: 'global' as const };
+    const untrackedItem = { id: 'i2', name: 'Syringe', trackingMode: 'none' as const, batch: false };
+
+    assert.strictEqual(
+      prepareStockImportTracking({ lotExpiryMode: 'both' }, trackedItem, '   ', '2028-05-01').ok,
+      false
+    );
+    assert.strictEqual(
+      prepareStockImportTracking({ lotExpiryMode: 'both' }, trackedItem, 'LOT-9', '').ok,
+      false
+    );
+    assert.deepStrictEqual(
+      prepareStockImportTracking({ lotExpiryMode: 'both' }, trackedItem, '  LOT-9  ', '2029.jun.27'),
+      { ok: true, batchNo: 'LOT-9', expiry: '2029.JUN.27' }
+    );
+    assert.strictEqual(
+      prepareStockImportTracking({ lotExpiryMode: 'lot' }, trackedItem, '', '2028-01-01').ok,
+      false
+    );
+    assert.deepStrictEqual(
+      prepareStockImportTracking({ lotExpiryMode: 'lot' }, trackedItem, 'LOT-ONLY', ''),
+      { ok: true, batchNo: 'LOT-ONLY', expiry: '' }
+    );
+    assert.strictEqual(
+      prepareStockImportTracking({ lotExpiryMode: 'expiry' }, trackedItem, 'LOT-X', '').ok,
+      false
+    );
+    assert.deepStrictEqual(
+      prepareStockImportTracking({ lotExpiryMode: 'expiry' }, trackedItem, 'LOT-X', '2028-01-01'),
+      { ok: true, batchNo: '', expiry: '2028-01-01' }
+    );
+    assert.deepStrictEqual(
+      prepareStockImportTracking({ lotExpiryMode: 'both' }, untrackedItem, '', ''),
+      { ok: true, batchNo: '', expiry: '' }
+    );
   });
 });

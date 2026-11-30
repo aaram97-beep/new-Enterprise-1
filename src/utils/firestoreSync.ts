@@ -22,6 +22,11 @@ import { emptyData } from '../data/seedData';
 import { uid as generateUid } from './formatters';
 import { firestoreDb, handleFirestoreError, OperationType } from '../firebase';
 import { sanitizeForFirestore, sanitizeValidId } from './localCache';
+import {
+  deriveLegacyIsProvider,
+  resolveAccountType,
+  resolveAllowedMoneyMoves,
+} from './accountRoles';
 
 const BATCH_OP_LIMIT = 400;
 
@@ -39,6 +44,7 @@ export const COUNTER_DOC_TYPES = [
   'PAY',
   'MTR',
   'EXP',
+  'SRV',
 ] as const;
 
 export const ARRAY_COLLECTIONS = [
@@ -54,6 +60,7 @@ export const ARRAY_COLLECTIONS = [
   'returnInvoices',
   'intakes',
   'arrivals',
+  'serviceReceipts',
   'payments',
   'checks',
   'transfers',
@@ -105,6 +112,7 @@ export function createEmptyKnownDocIds(): KnownDocIdsMap {
     returnInvoices: new Set<string>(),
     intakes: new Set<string>(),
     arrivals: new Set<string>(),
+    serviceReceipts: new Set<string>(),
     payments: new Set<string>(),
     checks: new Set<string>(),
     transfers: new Set<string>(),
@@ -251,13 +259,17 @@ export function sanitizeRecordForFirestore(
       return out;
     }
     case 'customers': {
+      const accountType = resolveAccountType(cleaned);
+      const allowedMoneyMoves = resolveAllowedMoneyMoves(cleaned);
       const out: Record<string, unknown> = {
         id: safeId,
         name: String(cleaned.name ?? 'Customer').slice(0, 200),
         phone: String(cleaned.phone ?? '').slice(0, 80),
         address: String(cleaned.address ?? '').slice(0, 300),
         openingBalance: Number(cleaned.openingBalance) || 0,
-        isProvider: Boolean(cleaned.isProvider),
+        isProvider: deriveLegacyIsProvider(accountType),
+        accountType,
+        allowedMoneyMoves,
       };
       if (cleaned.note !== undefined) out.note = String(cleaned.note ?? '').slice(0, 500);
       return out;
@@ -287,8 +299,8 @@ export function sanitizeRecordForFirestore(
       }
       return out;
     }
-    case 'stocks':
-      return {
+    case 'stocks': {
+      const out: Record<string, unknown> = {
         id: safeId,
         itemId: sanitizeValidId(cleaned.itemId, 'item'),
         branchId: sanitizeValidId(cleaned.branchId || defaultBranchId, defaultBranchId),
@@ -297,6 +309,14 @@ export function sanitizeRecordForFirestore(
         qty: Math.max(0, Number(cleaned.qty) || 0),
         cost: Number(cleaned.cost) || 0,
       };
+      if (typeof cleaned.arrivalId === 'string' && cleaned.arrivalId.trim()) {
+        out.arrivalId = sanitizeValidId(cleaned.arrivalId, 'arr');
+      }
+      if (typeof cleaned.intakeId === 'string' && cleaned.intakeId.trim()) {
+        out.intakeId = sanitizeValidId(cleaned.intakeId, 'int');
+      }
+      return out;
+    }
     case 'returnSlips':
       return {
         ...cleaned,
@@ -308,6 +328,74 @@ export function sanitizeRecordForFirestore(
           : null,
         lines: Array.isArray(cleaned.lines) ? cleaned.lines.slice(0, 500) : [],
       };
+    case 'intakes': {
+      const out: Record<string, unknown> = {
+        id: safeId,
+        no: String(cleaned.no ?? '').slice(0, 64),
+        date: String(cleaned.date ?? '').slice(0, 32),
+        providerId: sanitizeValidId(cleaned.providerId, 'cust'),
+        branchId: sanitizeValidId(cleaned.branchId || defaultBranchId, defaultBranchId),
+        note: String(cleaned.note ?? '').slice(0, 1000),
+        total: Number(cleaned.total) || 0,
+        lines: Array.isArray(cleaned.lines) ? cleaned.lines.slice(0, 500) : [],
+      };
+      if (typeof cleaned.currency === 'string' && cleaned.currency.trim()) {
+        out.currency = cleaned.currency.trim().slice(0, 20);
+      }
+      if (
+        cleaned.exchangeRate !== undefined &&
+        Number.isFinite(Number(cleaned.exchangeRate)) &&
+        Number(cleaned.exchangeRate) > 0
+      ) {
+        out.exchangeRate = Number(cleaned.exchangeRate);
+      }
+      if (
+        cleaned.foreignTotal !== undefined &&
+        Number.isFinite(Number(cleaned.foreignTotal))
+      ) {
+        out.foreignTotal = Number(cleaned.foreignTotal);
+      }
+      if (Array.isArray(cleaned.lateCostNotices) && cleaned.lateCostNotices.length > 0) {
+        out.lateCostNotices = cleaned.lateCostNotices.slice(-50);
+      }
+      return out;
+    }
+    case 'serviceReceipts': {
+      const out: Record<string, unknown> = {
+        id: safeId,
+        no: String(cleaned.no ?? '').slice(0, 64),
+        date: String(cleaned.date ?? '').slice(0, 32),
+        providerId: sanitizeValidId(cleaned.providerId, 'cust'),
+        branchId: sanitizeValidId(cleaned.branchId || defaultBranchId, defaultBranchId),
+        note: String(cleaned.note ?? '').slice(0, 1000),
+        total: Number(cleaned.total) || 0,
+        allocationMethod: cleaned.allocationMethod === 'qty' ? 'qty' : 'value',
+        intakeIds: Array.isArray(cleaned.intakeIds)
+          ? cleaned.intakeIds
+              .filter((x) => typeof x === 'string' && x.trim().length > 0)
+              .map((x) => sanitizeValidId(x, 'int'))
+              .slice(0, 200)
+          : [],
+        lines: Array.isArray(cleaned.lines) ? cleaned.lines.slice(0, 500) : [],
+      };
+      if (typeof cleaned.currency === 'string' && cleaned.currency.trim()) {
+        out.currency = cleaned.currency.trim().slice(0, 20);
+      }
+      if (
+        cleaned.exchangeRate !== undefined &&
+        Number.isFinite(Number(cleaned.exchangeRate)) &&
+        Number(cleaned.exchangeRate) > 0
+      ) {
+        out.exchangeRate = Number(cleaned.exchangeRate);
+      }
+      if (
+        cleaned.foreignTotal !== undefined &&
+        Number.isFinite(Number(cleaned.foreignTotal))
+      ) {
+        out.foreignTotal = Number(cleaned.foreignTotal);
+      }
+      return out;
+    }
     case 'payments':
       return {
         ...cleaned,
@@ -830,6 +918,7 @@ export async function loadCompanyDataForUser(
     returnInvoices,
     intakes,
     arrivals,
+    serviceReceipts,
     payments,
     checks,
     transfers,
@@ -879,6 +968,7 @@ export async function loadCompanyDataForUser(
     fetchBranchScopedCollection('returnInvoices', hasAnyPerm('sales', 'ledger', 'reports'), isAdmin, branchIds, knownDocIds),
     fetchBranchScopedCollection('intakes', hasAnyPerm('purchasing', 'ledger', 'reports'), isAdmin, branchIds, knownDocIds),
     fetchBranchScopedCollection('arrivals', hasAnyPerm('purchasing', 'reports'), isAdmin, branchIds, knownDocIds),
+    fetchBranchScopedCollection('serviceReceipts', hasAnyPerm('purchasing', 'ledger', 'reports'), isAdmin, branchIds, knownDocIds),
     fetchBranchScopedCollection('payments', hasAnyPerm('ledger', 'sales', 'purchasing', 'reports'), isAdmin, branchIds, knownDocIds),
     fetchGlobalCollection('checks', hasAnyPerm('checks', 'ledger', 'reports'), knownDocIds),
     fetchTransfers(hasAnyPerm('transfers'), isAdmin, branchIds, knownDocIds),
@@ -917,6 +1007,7 @@ export async function loadCompanyDataForUser(
     returnInvoices,
     intakes,
     arrivals,
+    serviceReceipts,
     payments,
     checks,
     transfers,

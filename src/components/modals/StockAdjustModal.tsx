@@ -3,7 +3,7 @@ import { useIMS } from '../../context/IMSContext';
 import { Modal } from '../common/Modal';
 import { AutoCompleteBox } from '../common/AutoCompleteBox';
 import { r2, todayStr, uid } from '../../utils/formatters';
-import { resolveItemTracking } from '../../utils/tracking';
+import { resolveItemTracking, validateTrackingLine } from '../../utils/tracking';
 import type { StockAdjust } from '../../types';
 
 interface StockAdjustModalProps {
@@ -20,6 +20,7 @@ export const StockAdjustModal: React.FC<StockAdjustModalProps> = ({ isOpen, onCl
   const [expiry, setExpiry] = useState<string>('');
   const [qty, setQty] = useState<number>(0);
   const [reason, setReason] = useState<string>('');
+  const [submitted, setSubmitted] = useState<boolean>(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -29,6 +30,7 @@ export const StockAdjustModal: React.FC<StockAdjustModalProps> = ({ isOpen, onCl
       setExpiry('');
       setQty(0);
       setReason('');
+      setSubmitted(false);
     }
   }, [isOpen, branchId, myBranches]);
 
@@ -61,11 +63,19 @@ export const StockAdjustModal: React.FC<StockAdjustModalProps> = ({ isOpen, onCl
       return;
     }
 
-    const effectiveBatch = tracking.trackLot ? batchNo : '';
-    const effectiveExpiry = tracking.trackExpiry ? expiry : '';
-
+    let effectiveBatch = '';
+    let effectiveExpiry = '';
     const cost = (db.items.find((i) => i.id === itemId) || {}).cost || 0;
+
     if (q > 0) {
+      const trackCheck = validateTrackingLine(db.settings, selectedItem, { batchNo, expiry }, t);
+      if (!trackCheck.ok) {
+        setSubmitted(true);
+        toastMsg(trackCheck.message, 'error');
+        return;
+      }
+      effectiveBatch = trackCheck.batchNo;
+      effectiveExpiry = trackCheck.expiry;
       addStock(itemId, targetBranchId, effectiveBatch, effectiveExpiry, q, cost);
     } else {
       const res = takeFEFO(itemId, targetBranchId, -q);
@@ -80,16 +90,18 @@ export const StockAdjustModal: React.FC<StockAdjustModalProps> = ({ isOpen, onCl
       date: todayStr(),
       branchId: targetBranchId,
       itemId,
-      batchNo: effectiveBatch || '',
-      expiry: effectiveExpiry || '',
+      batchNo: effectiveBatch,
+      expiry: effectiveExpiry,
       qty: q,
       cost,
       reason: reason || 'manual adjustment',
       user: session ? session.name : '',
     };
 
-    saveAdjust(rec);
-    onClose();
+    const saveRes = saveAdjust(rec);
+    if (!saveRes || saveRes.ok) {
+      onClose();
+    }
   };
 
   return (
@@ -142,15 +154,22 @@ export const StockAdjustModal: React.FC<StockAdjustModalProps> = ({ isOpen, onCl
 
         {tracking.trackLot && (
           <div>
-            <label className="block font-semibold text-slate-700 uppercase mb-1">
-              {t('Batch No')}
+            <label htmlFor="adjustBatchNo" className="block font-semibold text-slate-700 uppercase mb-1">
+              {t('Batch No')} {r2(qty) > 0 && <span className="text-rose-500">*</span>}
             </label>
             <input
+              id="adjustBatchNo"
               type="text"
+              aria-required={tracking.trackLot && r2(qty) > 0}
+              aria-invalid={(submitted && r2(qty) > 0 && !batchNo.trim()) || undefined}
               value={batchNo}
               onChange={(e) => setBatchNo(e.target.value)}
               placeholder="LOT-101"
-              className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm bg-white"
+              className={`w-full border rounded-xl px-3 py-2 text-sm bg-white ${
+                submitted && r2(qty) > 0 && !batchNo.trim()
+                  ? 'border-rose-500 bg-rose-50/60'
+                  : 'border-slate-300'
+              }`}
             />
           </div>
         )}
@@ -158,14 +177,21 @@ export const StockAdjustModal: React.FC<StockAdjustModalProps> = ({ isOpen, onCl
         <div className={`grid ${tracking.trackExpiry ? 'grid-cols-2' : 'grid-cols-1'} gap-3`}>
           {tracking.trackExpiry && (
             <div>
-              <label className="block font-semibold text-slate-700 uppercase mb-1">
-                {t('Expiry')}
+              <label htmlFor="adjustExpiry" className="block font-semibold text-slate-700 uppercase mb-1">
+                {t('Expiry')} {r2(qty) > 0 && <span className="text-rose-500">*</span>}
               </label>
               <input
+                id="adjustExpiry"
                 type="date"
+                aria-required={tracking.trackExpiry && r2(qty) > 0}
+                aria-invalid={(submitted && r2(qty) > 0 && !expiry.trim()) || undefined}
                 value={expiry}
                 onChange={(e) => setExpiry(e.target.value)}
-                className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm bg-white"
+                className={`w-full border rounded-xl px-3 py-2 text-sm bg-white ${
+                  submitted && r2(qty) > 0 && !expiry.trim()
+                    ? 'border-rose-500 bg-rose-50/60'
+                    : 'border-slate-300'
+                }`}
               />
             </div>
           )}

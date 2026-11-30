@@ -2,8 +2,13 @@ import React, { useState, useEffect } from 'react';
 import { useIMS } from '../../context/IMSContext';
 import { Modal } from '../common/Modal';
 import { r2, uid, todayStr } from '../../utils/formatters';
-import { importNum, importBool, importExpiry } from '../../utils/exportImport';
-import { resolveItemTracking } from '../../utils/tracking';
+import { importNum, importBool, prepareStockImportTracking } from '../../utils/exportImport';
+import { getGlobalTrackFlags } from '../../utils/tracking';
+import {
+  normalizeCustomerAccount,
+  parseImportedAccountType,
+  parseImportedMoneyMoves,
+} from '../../utils/accountRoles';
 import { IMPORT_KINDS, type ImportFieldDef } from '../../data/constants';
 
 interface ImportMappingModalProps {
@@ -131,18 +136,28 @@ export const ImportMappingModal: React.FC<ImportMappingModalProps> = ({
             return;
           }
           const c = customers.find((x) => normKey(x.name) === normKey(name));
-          const data = {
+          const accountType = parseImportedAccountType(
+            get(row, fOf('accountType')),
+            importBool(get(row, fOf('provider')))
+          );
+          const allowedMoneyMoves = parseImportedMoneyMoves(
+            get(row, fOf('allowedMoneyMoves'))
+          );
+          const normalized = normalizeCustomerAccount({
+            id: c ? c.id : uid(),
             name,
             phone: get(row, fOf('phone')),
             address: get(row, fOf('address')),
             openingBalance: r2(importNum(get(row, fOf('openingBalance')))),
-            isProvider: importBool(get(row, fOf('provider'))),
-          };
+            accountType,
+            allowedMoneyMoves,
+            note: c?.note || '',
+          });
           if (c) {
-            customers = customers.map((x) => (x.id === c.id ? { ...x, ...data } : x));
+            customers = customers.map((x) => (x.id === c.id ? { ...x, ...normalized } : x));
             updated++;
           } else {
-            customers.push({ id: uid(), ...data });
+            customers.push(normalized);
             created++;
           }
         });
@@ -197,9 +212,20 @@ export const ImportMappingModal: React.FC<ImportMappingModalProps> = ({
             return;
           }
 
-          const tr = resolveItemTracking(prev.settings, it);
-          const batchNo = tr.trackLot ? get(row, fOf('batchNo')) : '';
-          const expiry = tr.trackExpiry ? importExpiry(get(row, fOf('expiry'))) : '';
+          const trackCheck = prepareStockImportTracking(
+            prev.settings,
+            it,
+            get(row, fOf('batchNo')),
+            get(row, fOf('expiry')),
+            t
+          );
+          if (!trackCheck.ok) {
+            skipped++;
+            skipLog.push(`${rn}: ${trackCheck.message}`);
+            return;
+          }
+          const batchNo = trackCheck.batchNo;
+          const expiry = trackCheck.expiry;
           const cost = r2(importNum(get(row, fOf('cost')))) || it.cost;
 
           const existingStock = stocks.find(
@@ -304,8 +330,16 @@ export const ImportMappingModal: React.FC<ImportMappingModalProps> = ({
 
         <div className="space-y-2.5 max-h-[55vh] overflow-y-auto pr-1">
           {fields.map((f) => {
+            const globalTrack = getGlobalTrackFlags(db.settings);
             const isBranchOverridden = kind === 'stock' && f.key === 'branch' && targetBranch && targetBranch !== '__column__';
-            const isReq = kind === 'stock' && f.key === 'branch' ? targetBranch === '__column__' : f.req;
+            const isTrackingReq =
+              kind === 'stock' &&
+              ((f.key === 'batchNo' && globalTrack.trackLot) ||
+                (f.key === 'expiry' && globalTrack.trackExpiry));
+            const isReq =
+              kind === 'stock' && f.key === 'branch'
+                ? targetBranch === '__column__'
+                : f.req || isTrackingReq;
 
             if (isBranchOverridden) {
               return (
@@ -334,7 +368,7 @@ export const ImportMappingModal: React.FC<ImportMappingModalProps> = ({
               <div key={f.key} className="flex items-center gap-3">
                 <div className={`w-36 ${isReq ? 'font-bold text-slate-800' : 'text-slate-600'}`}>
                   {f.label}
-                  {isReq && ' *'}
+                  {isReq && <span className="text-rose-500"> *</span>}
                 </div>
                 <select
                   value={columnMap[f.key] || ''}

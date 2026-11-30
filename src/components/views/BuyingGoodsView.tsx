@@ -1,12 +1,40 @@
 import React, { useState } from 'react';
 import { useIMS } from '../../context/IMSContext';
 import { fmt, fmtDate, r2 } from '../../utils/formatters';
-import { intakeTotal, intakeBalance } from '../../utils/calculations';
+import {
+  intakeTotal,
+  intakeBalance,
+  intakeForeignTotal,
+  intakeForeignBalance,
+  serviceReceiptTotal,
+  serviceReceiptBalance,
+  serviceReceiptForeignBalance,
+} from '../../utils/calculations';
+import {
+  resolveBaseCurrency,
+  intakeCurrency,
+  isForeignIntake,
+  intakeExchangeRate,
+  fmtWithCurrency,
+} from '../../utils/currency';
+import {
+  computeIntakeLandedSummary,
+  serviceReceiptForeignTotal,
+} from '../../utils/landedCost';
 import { printDocument } from '../../utils/printService';
 import { exportCSV } from '../../utils/exportImport';
 import { formatLineBatchExpirySuffix, getGlobalTrackFlags } from '../../utils/tracking';
-import { Plus, Download, Printer, Edit2, Trash2, CheckCircle2 } from 'lucide-react';
-import type { Intake, Arrival } from '../../types';
+import {
+  Plus,
+  Download,
+  Printer,
+  Edit2,
+  Trash2,
+  CheckCircle2,
+  Truck,
+  AlertTriangle,
+} from 'lucide-react';
+import type { Intake, Arrival, ServiceReceipt } from '../../types';
 
 interface BuyingGoodsViewProps {
   onNewIntake: () => void;
@@ -15,6 +43,9 @@ interface BuyingGoodsViewProps {
   onDirectNewArrival?: () => void;
   onEditArrival?: (arrival: Arrival) => void;
   onPayIntake: (intake: Intake) => void;
+  onNewServiceReceipt: () => void;
+  onEditServiceReceipt: (srv: ServiceReceipt) => void;
+  onPayServiceReceipt: (srv: ServiceReceipt) => void;
 }
 
 export const BuyingGoodsView: React.FC<BuyingGoodsViewProps> = ({
@@ -24,11 +55,26 @@ export const BuyingGoodsView: React.FC<BuyingGoodsViewProps> = ({
   onDirectNewArrival,
   onEditArrival,
   onPayIntake,
+  onNewServiceReceipt,
+  onEditServiceReceipt,
+  onPayServiceReceipt,
 }) => {
-  const { db, deleteIntake, deleteArrival, sessionUser, t, canDelete, canEdit, canAccess, canViewCost } = useIMS();
+  const {
+    db,
+    deleteIntake,
+    deleteArrival,
+    deleteServiceReceipt,
+    sessionUser,
+    t,
+    canDelete,
+    canEdit,
+    canAccess,
+    canViewCost,
+  } = useIMS();
   const canPaybook = canAccess('paybook');
   const { trackLot, trackExpiry } = getGlobalTrackFlags(db.settings);
-  const [tab, setTab] = useState<'buy' | 'arr'>('buy');
+  const baseCurrency = resolveBaseCurrency(db);
+  const [tab, setTab] = useState<'buy' | 'srv' | 'arr'>('buy');
   const [filter, setFilter] = useState('');
 
   const customerName = (id: string) => (db.customers.find((c) => c.id === id) || {}).name || '—';
@@ -75,6 +121,12 @@ export const BuyingGoodsView: React.FC<BuyingGoodsViewProps> = ({
     return db.intakes.filter((p) => (sessionUser.branchIds || []).includes(p.branchId));
   })();
 
+  const myServiceReceipts = ((): ServiceReceipt[] => {
+    const all = db.serviceReceipts || [];
+    if (!sessionUser || sessionUser.role === 'admin') return all;
+    return all.filter((s) => (sessionUser.branchIds || []).includes(s.branchId));
+  })();
+
   const myArrivals = ((): Arrival[] => {
     if (!sessionUser || sessionUser.role === 'admin') return db.arrivals;
     return db.arrivals.filter((a) => (sessionUser.branchIds || []).includes(a.branchId));
@@ -88,6 +140,24 @@ export const BuyingGoodsView: React.FC<BuyingGoodsViewProps> = ({
     );
   }
   const reversedIntakes = filteredIntakes.slice().reverse();
+
+  let filteredServiceReceipts = myServiceReceipts;
+  if (q) {
+    filteredServiceReceipts = filteredServiceReceipts.filter((srv) => {
+      const linkedNos = (srv.intakeIds || [])
+        .map((iid) => intakeById(iid)?.no || '')
+        .join(' ')
+        .toLowerCase();
+      const lineDesc = (srv.lines || []).map((l) => l.description || '').join(' ').toLowerCase();
+      return (
+        srv.no.toLowerCase().includes(q) ||
+        customerName(srv.providerId).toLowerCase().includes(q) ||
+        linkedNos.includes(q) ||
+        lineDesc.includes(q)
+      );
+    });
+  }
+  const reversedServiceReceipts = filteredServiceReceipts.slice().reverse();
 
   let filteredArrivals = myArrivals;
   if (q) {
@@ -105,17 +175,51 @@ export const BuyingGoodsView: React.FC<BuyingGoodsViewProps> = ({
   const handleExportIntakes = () => {
     exportCSV(
       'buying-receipts',
-      reversedIntakes.map((p) => ({
-        no: p.no,
-        date: p.date,
-        provider: customerName(p.providerId),
-        branch: branchName(p.branchId),
-        total: intakeTotal(p),
-        balance: intakeBalance(db, p),
-        onWay: onWayQty(p),
-        lines: p.lines.map((l) => `${itemName(l.itemId)} x${l.qty}`).join(' | '),
-        note: p.note,
-      }))
+      reversedIntakes.map((p) => {
+        const cur = intakeCurrency(p, baseCurrency);
+        const rate = intakeExchangeRate(p, baseCurrency);
+        return {
+          no: p.no,
+          date: p.date,
+          provider: customerName(p.providerId),
+          branch: branchName(p.branchId),
+          currency: cur,
+          exchangeRate: rate,
+          foreignTotal: intakeForeignTotal(p),
+          foreignBalance: intakeForeignBalance(db, p),
+          baseTotal: intakeTotal(p, baseCurrency),
+          baseBalance: intakeBalance(db, p),
+          onWay: onWayQty(p),
+          lines: p.lines.map((l) => `${itemName(l.itemId)} x${l.qty}`).join(' | '),
+          note: p.note,
+        };
+      })
+    );
+  };
+
+  const handleExportServiceReceipts = () => {
+    exportCSV(
+      'service-receipts',
+      reversedServiceReceipts.map((srv) => {
+        const cur = intakeCurrency(srv, baseCurrency);
+        const rate = intakeExchangeRate(srv, baseCurrency);
+        return {
+          no: srv.no,
+          date: srv.date,
+          provider: customerName(srv.providerId),
+          branch: branchName(srv.branchId),
+          currency: cur,
+          exchangeRate: rate,
+          allocationMethod: srv.allocationMethod,
+          linkedPurchases: (srv.intakeIds || []).map((id) => intakeById(id)?.no || id).join(' | '),
+          foreignTotal: serviceReceiptForeignTotal(srv),
+          foreignBalance: serviceReceiptForeignBalance(db, srv),
+          baseTotal: serviceReceiptTotal(srv, baseCurrency),
+          baseBalance: serviceReceiptBalance(db, srv),
+          fees: (srv.lines || []).map((l) => `${l.description}: ${l.amount}`).join(' | '),
+          note: srv.note,
+        };
+      })
     );
   };
 
@@ -177,6 +281,16 @@ export const BuyingGoodsView: React.FC<BuyingGoodsViewProps> = ({
             {t('New Purchase Receipt')}
           </button>
         )}
+        {tab === 'srv' && (
+          <button
+            type="button"
+            onClick={onNewServiceReceipt}
+            className="bg-teal-600 hover:bg-teal-700 text-white px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1 shadow-md shadow-teal-500/20 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            {t('New Service Receipt')}
+          </button>
+        )}
         {tab === 'arr' && db.settings.isBranchCompany && (
           <button
             type="button"
@@ -189,7 +303,13 @@ export const BuyingGoodsView: React.FC<BuyingGoodsViewProps> = ({
         )}
         <button
           type="button"
-          onClick={tab === 'buy' ? handleExportIntakes : handleExportArrivals}
+          onClick={
+            tab === 'buy'
+              ? handleExportIntakes
+              : tab === 'srv'
+              ? handleExportServiceReceipts
+              : handleExportArrivals
+          }
           title="Export CSV"
           className="bg-emerald-600 hover:bg-emerald-700 text-white p-2 rounded-xl text-xs sm:text-sm flex items-center justify-center cursor-pointer shadow-md shadow-emerald-500/20"
         >
@@ -209,6 +329,27 @@ export const BuyingGoodsView: React.FC<BuyingGoodsViewProps> = ({
           }`}
         >
           {t('Purchase Receipts')}
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('srv')}
+          className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
+            tab === 'srv'
+              ? 'bg-teal-600 text-white shadow-md shadow-teal-600/20'
+              : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <Truck className="w-3.5 h-3.5" />
+          <span>{t('Service Receipts')}</span>
+          {myServiceReceipts.length > 0 && (
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                tab === 'srv' ? 'bg-white/20 text-white' : 'bg-teal-100 text-teal-800'
+              }`}
+            >
+              {myServiceReceipts.length}
+            </span>
+          )}
         </button>
         <button
           type="button"
@@ -237,9 +378,16 @@ export const BuyingGoodsView: React.FC<BuyingGoodsViewProps> = ({
         <>
           <div className="md:hidden border border-slate-200 rounded-xl divide-y divide-slate-200 overflow-hidden bg-white">
             {reversedIntakes.map((p) => {
-              const total = intakeTotal(p);
+              const total = intakeTotal(p, baseCurrency);
               const bal = intakeBalance(db, p);
+              const isFx = isForeignIntake(p, baseCurrency);
+              const cur = intakeCurrency(p, baseCurrency);
+              const rate = intakeExchangeRate(p, baseCurrency);
+              const fTotal = intakeForeignTotal(p);
+              const fBal = intakeForeignBalance(db, p);
               const onWay = onWayQty(p);
+              const landed = computeIntakeLandedSummary(p, db.intakes, db.serviceReceipts || [], baseCurrency);
+              const lateCount = (p.lateCostNotices || []).length;
 
               return (
                 <div key={p.id} className="p-3.5 space-y-2.5">
@@ -247,6 +395,23 @@ export const BuyingGoodsView: React.FC<BuyingGoodsViewProps> = ({
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-mono text-xs font-bold text-slate-900">{p.no}</span>
+                        {isFx && (
+                          <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px] font-bold">
+                            {cur} @ {rate}
+                          </span>
+                        )}
+                        {landed.serviceBaseTotal > 0.005 && (
+                          <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 text-[10px] font-semibold inline-flex items-center gap-1">
+                            <Truck className="w-2.5 h-2.5" />
+                            +{canViewCost() ? fmtWithCurrency(landed.serviceBaseTotal, baseCurrency) : '***'}
+                          </span>
+                        )}
+                        {lateCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold inline-flex items-center gap-1">
+                            <AlertTriangle className="w-2.5 h-2.5" />
+                            {t('Late notice')} ({lateCount})
+                          </span>
+                        )}
                         <span className="text-xs text-slate-500">{fmtDate(p.date)}</span>
                       </div>
                       <div className="font-semibold text-sm text-slate-900 mt-0.5">
@@ -274,14 +439,33 @@ export const BuyingGoodsView: React.FC<BuyingGoodsViewProps> = ({
                     <div>
                       <div className="text-[10px] uppercase text-slate-400">{t('Total')}</div>
                       <div className="font-semibold text-slate-900">
-                        {canViewCost() ? fmt(total) : '***'}
+                        {canViewCost() ? (isFx ? fmtWithCurrency(fTotal, cur) : fmt(total)) : '***'}
                       </div>
+                      {isFx && canViewCost() && (
+                        <div className="text-[10px] text-slate-500">
+                          = {fmtWithCurrency(total, baseCurrency)}
+                        </div>
+                      )}
+                      {landed.serviceBaseTotal > 0.005 && canViewCost() && (
+                        <div className="text-[10px] text-teal-700 font-medium">
+                          {t('Landed')}: {fmtWithCurrency(landed.landedTotal, baseCurrency)}
+                        </div>
+                      )}
                     </div>
                     <div>
                       <div className="text-[10px] uppercase text-slate-400">{t('Balance')}</div>
-                      <div className={`font-semibold ${bal > 0.005 ? 'text-amber-600' : 'text-slate-500'}`}>
-                        {canViewCost() ? fmt(bal) : '***'}
+                      <div
+                        className={`font-semibold ${
+                          (isFx ? fBal : bal) > 0.005 ? 'text-amber-600' : 'text-slate-500'
+                        }`}
+                      >
+                        {canViewCost() ? (isFx ? fmtWithCurrency(fBal, cur) : fmt(bal)) : '***'}
                       </div>
+                      {isFx && canViewCost() && (
+                        <div className="text-[10px] text-slate-500">
+                          = {fmtWithCurrency(bal, baseCurrency)}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -360,14 +544,32 @@ export const BuyingGoodsView: React.FC<BuyingGoodsViewProps> = ({
             </thead>
             <tbody className="divide-y divide-slate-100">
               {reversedIntakes.map((p) => {
-                const total = intakeTotal(p);
+                const total = intakeTotal(p, baseCurrency);
                 const bal = intakeBalance(db, p);
+                const isFx = isForeignIntake(p, baseCurrency);
+                const cur = intakeCurrency(p, baseCurrency);
+                const rate = intakeExchangeRate(p, baseCurrency);
+                const fTotal = intakeForeignTotal(p);
+                const fBal = intakeForeignBalance(db, p);
                 const onWay = onWayQty(p);
+                const landed = computeIntakeLandedSummary(p, db.intakes, db.serviceReceipts || [], baseCurrency);
+                const lateCount = (p.lateCostNotices || []).length;
 
                 return (
                   <tr key={p.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="px-3 py-2.5 font-mono text-xs font-semibold text-slate-900">
-                      {p.no}
+                      <div>{p.no}</div>
+                      {isFx && (
+                        <div className="text-[10px] font-sans font-bold text-blue-600">
+                          {cur} @ {rate}
+                        </div>
+                      )}
+                      {lateCount > 0 && (
+                        <div className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-sans text-[10px] font-semibold">
+                          <AlertTriangle className="w-2.5 h-2.5" />
+                          {t('Late notice')} ({lateCount})
+                        </div>
+                      )}
                     </td>
                     <td className="px-3 py-2.5 text-xs text-slate-500">{fmtDate(p.date)}</td>
                     <td className="px-3 py-2.5 font-medium text-slate-800">
@@ -379,15 +581,30 @@ export const BuyingGoodsView: React.FC<BuyingGoodsViewProps> = ({
                     <td className="px-3 py-2.5 text-xs text-slate-600 max-w-xs truncate">
                       {p.lines.map((l) => `${itemName(l.itemId)} ×${l.qty}`).join(', ')}
                     </td>
-                    <td className="text-center py-2.5 font-semibold text-slate-900">
-                      {canViewCost() ? fmt(total) : '***'}
+                    <td className="text-center py-2.5 font-semibold text-slate-900 tabular-nums">
+                      <div>{canViewCost() ? (isFx ? fmtWithCurrency(fTotal, cur) : fmt(total)) : '***'}</div>
+                      {isFx && canViewCost() && (
+                        <div className="text-[10px] font-normal text-slate-400">
+                          = {fmtWithCurrency(total, baseCurrency)}
+                        </div>
+                      )}
+                      {landed.serviceBaseTotal > 0.005 && canViewCost() && (
+                        <div className="text-[10px] font-semibold text-teal-700">
+                          +{fmtWithCurrency(landed.serviceBaseTotal, baseCurrency)} ({t('Landed')}: {fmt(landed.landedTotal)})
+                        </div>
+                      )}
                     </td>
                     <td
-                      className={`text-center py-2.5 font-semibold ${
-                        bal > 0.005 ? 'text-amber-600' : 'text-slate-500'
+                      className={`text-center py-2.5 font-semibold tabular-nums ${
+                        (isFx ? fBal : bal) > 0.005 ? 'text-amber-600' : 'text-slate-500'
                       }`}
                     >
-                      {canViewCost() ? fmt(bal) : '***'}
+                      <div>{canViewCost() ? (isFx ? fmtWithCurrency(fBal, cur) : fmt(bal)) : '***'}</div>
+                      {isFx && canViewCost() && (
+                        <div className="text-[10px] font-normal text-slate-400">
+                          = {fmtWithCurrency(bal, baseCurrency)}
+                        </div>
+                      )}
                     </td>
                     <td className="text-center py-2.5">
                       {onWay > 0.005 ? (
@@ -461,6 +678,278 @@ export const BuyingGoodsView: React.FC<BuyingGoodsViewProps> = ({
             </tbody>
           </table>
         </div>
+        </>
+      ) : tab === 'srv' ? (
+        <>
+          {/* Mobile Service Receipts List */}
+          <div className="md:hidden border border-slate-200 rounded-xl divide-y divide-slate-200 overflow-hidden bg-white">
+            {reversedServiceReceipts.map((srv) => {
+              const total = serviceReceiptTotal(srv, baseCurrency);
+              const bal = serviceReceiptBalance(db, srv);
+              const isFx = isForeignIntake(srv, baseCurrency);
+              const cur = intakeCurrency(srv, baseCurrency);
+              const rate = intakeExchangeRate(srv, baseCurrency);
+              const fTotal = serviceReceiptForeignTotal(srv);
+              const fBal = serviceReceiptForeignBalance(db, srv);
+              const linkedIntakes = (srv.intakeIds || [])
+                .map((iid) => intakeById(iid))
+                .filter((x): x is Intake => Boolean(x));
+
+              return (
+                <div key={srv.id} className="p-3.5 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono text-xs font-bold text-slate-900">{srv.no}</span>
+                        {isFx && (
+                          <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px] font-bold">
+                            {cur} @ {rate}
+                          </span>
+                        )}
+                        <span className="text-xs text-slate-500">{fmtDate(srv.date)}</span>
+                      </div>
+                      <div className="font-semibold text-sm text-slate-900 mt-0.5">
+                        {customerName(srv.providerId)}
+                      </div>
+                      <div className="text-xs text-slate-500">{branchName(srv.branchId)}</div>
+                    </div>
+                    <span className="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-teal-50 text-teal-700">
+                      {srv.allocationMethod === 'qty' ? t('By Qty') : t('By Value')}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1 text-xs">
+                    {linkedIntakes.length > 0 ? (
+                      linkedIntakes.map((intk) => (
+                        <span
+                          key={intk.id}
+                          className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-mono text-[11px] font-semibold"
+                        >
+                          {intk.no}
+                        </span>
+                      ))
+                    ) : (
+                      <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[11px] font-medium">
+                        {t('Unlinked (OpEx)')}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="text-xs text-slate-600 bg-slate-50 rounded-lg px-2.5 py-1.5 break-words">
+                    {(srv.lines || []).map((l) => `${l.description || t('Service')}: ${fmtWithCurrency(l.amount, cur)}`).join(', ')}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 bg-slate-50 rounded-lg px-2.5 py-2 text-xs tabular-nums">
+                    <div>
+                      <div className="text-[10px] uppercase text-slate-400">{t('Total')}</div>
+                      <div className="font-semibold text-slate-900">
+                        {canViewCost() ? (isFx ? fmtWithCurrency(fTotal, cur) : fmt(total)) : '***'}
+                      </div>
+                      {isFx && canViewCost() && (
+                        <div className="text-[10px] text-slate-500">= {fmtWithCurrency(total, baseCurrency)}</div>
+                      )}
+                    </div>
+                    <div>
+                      <div className="text-[10px] uppercase text-slate-400">{t('Balance')}</div>
+                      <div
+                        className={`font-semibold ${
+                          (isFx ? fBal : bal) > 0.005 ? 'text-amber-600' : 'text-slate-500'
+                        }`}
+                      >
+                        {canViewCost() ? (isFx ? fmtWithCurrency(fBal, cur) : fmt(bal)) : '***'}
+                      </div>
+                      {isFx && canViewCost() && (
+                        <div className="text-[10px] text-slate-500">= {fmtWithCurrency(bal, baseCurrency)}</div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100 text-xs">
+                    {canPaybook && (
+                      <button
+                        type="button"
+                        onClick={() => onPayServiceReceipt(srv)}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 font-semibold cursor-pointer"
+                      >
+                        {t('Pay')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => printDocument('service', srv, db)}
+                      className="px-2.5 py-1.5 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Printer className="w-3 h-3" />
+                      {t('Print')}
+                    </button>
+                    {canEdit('buying') && (
+                      <button
+                        type="button"
+                        onClick={() => onEditServiceReceipt(srv)}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Edit2 className="w-3 h-3" />
+                        {t('Edit')}
+                      </button>
+                    )}
+                    {canDelete('buying') && (
+                      <button
+                        type="button"
+                        onClick={() => deleteServiceReceipt(srv)}
+                        className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        {t('Del')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+            {reversedServiceReceipts.length === 0 && (
+              <div className="p-8 text-center text-slate-400 text-sm">
+                {t('No service receipts recorded yet.')}
+              </div>
+            )}
+          </div>
+
+          {/* Desktop Service Receipts Table */}
+          <div className="hidden md:block overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-sm">
+              <thead className="text-[11px] text-slate-500 uppercase bg-slate-50 border-b border-slate-200">
+                <tr>
+                  <th className="text-left px-3 py-2.5">{t('No')}</th>
+                  <th className="text-left px-3 py-2.5">{t('Date')}</th>
+                  <th className="text-left px-3 py-2.5">{t('Service Provider')}</th>
+                  <th className="text-left px-3 py-2.5">{t('Branch')}</th>
+                  <th className="text-left px-3 py-2.5">{t('Linked Purchases')}</th>
+                  <th className="text-center px-3 py-2.5">{t('Total')}</th>
+                  <th className="text-center px-3 py-2.5">{t('Balance')}</th>
+                  <th className="text-right px-4 py-2.5">{t('Actions')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {reversedServiceReceipts.map((srv) => {
+                  const total = serviceReceiptTotal(srv, baseCurrency);
+                  const bal = serviceReceiptBalance(db, srv);
+                  const isFx = isForeignIntake(srv, baseCurrency);
+                  const cur = intakeCurrency(srv, baseCurrency);
+                  const rate = intakeExchangeRate(srv, baseCurrency);
+                  const fTotal = serviceReceiptForeignTotal(srv);
+                  const fBal = serviceReceiptForeignBalance(db, srv);
+                  const linkedIntakes = (srv.intakeIds || [])
+                    .map((iid) => intakeById(iid))
+                    .filter((x): x is Intake => Boolean(x));
+
+                  return (
+                    <tr key={srv.id} className="hover:bg-slate-50/80 transition-colors">
+                      <td className="px-3 py-2.5 font-mono text-xs font-semibold text-slate-900">
+                        <div>{srv.no}</div>
+                        {isFx && (
+                          <div className="text-[10px] font-sans font-bold text-blue-600">
+                            {cur} @ {rate}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-xs text-slate-500">{fmtDate(srv.date)}</td>
+                      <td className="px-3 py-2.5 font-medium text-slate-800">
+                        {customerName(srv.providerId)}
+                      </td>
+                      <td className="px-3 py-2.5 text-xs text-slate-600">
+                        {branchName(srv.branchId)}
+                      </td>
+                      <td className="px-3 py-2.5 text-xs text-slate-600 max-w-xs">
+                        <div className="flex flex-wrap gap-1 mb-0.5">
+                          {linkedIntakes.length > 0 ? (
+                            linkedIntakes.map((intk) => (
+                              <span
+                                key={intk.id}
+                                className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-mono text-[11px] font-semibold"
+                              >
+                                {intk.no}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[11px] font-medium">
+                              {t('Unlinked (OpEx)')}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 truncate">
+                          {(srv.lines || []).map((l) => l.description || t('Service')).join(', ')}
+                        </div>
+                      </td>
+                      <td className="text-center py-2.5 font-semibold text-slate-900 tabular-nums">
+                        <div>{canViewCost() ? (isFx ? fmtWithCurrency(fTotal, cur) : fmt(total)) : '***'}</div>
+                        {isFx && canViewCost() && (
+                          <div className="text-[10px] font-normal text-slate-400">
+                            = {fmtWithCurrency(total, baseCurrency)}
+                          </div>
+                        )}
+                      </td>
+                      <td
+                        className={`text-center py-2.5 font-semibold tabular-nums ${
+                          (isFx ? fBal : bal) > 0.005 ? 'text-amber-600' : 'text-slate-500'
+                        }`}
+                      >
+                        <div>{canViewCost() ? (isFx ? fmtWithCurrency(fBal, cur) : fmt(bal)) : '***'}</div>
+                        {isFx && canViewCost() && (
+                          <div className="text-[10px] font-normal text-slate-400">
+                            = {fmtWithCurrency(bal, baseCurrency)}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 text-right whitespace-nowrap text-xs space-x-2">
+                        {canPaybook && (
+                          <button
+                            type="button"
+                            onClick={() => onPayServiceReceipt(srv)}
+                            className="text-emerald-700 hover:text-emerald-900 font-semibold hover:underline cursor-pointer"
+                          >
+                            {t('Pay')}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => printDocument('service', srv, db)}
+                          className="text-blue-600 hover:text-blue-800 font-semibold hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                        >
+                          <Printer className="w-3 h-3" />
+                          {t('Print')}
+                        </button>
+                        {canEdit('buying') && (
+                          <button
+                            type="button"
+                            onClick={() => onEditServiceReceipt(srv)}
+                            className="text-slate-600 hover:text-slate-800 font-semibold hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                          >
+                            <Edit2 className="w-3 h-3" />
+                            {t('Edit')}
+                          </button>
+                        )}
+                        {canDelete('buying') && (
+                          <button
+                            type="button"
+                            onClick={() => deleteServiceReceipt(srv)}
+                            className="text-rose-600 hover:text-rose-800 font-semibold hover:underline cursor-pointer"
+                          >
+                            {t('Del')}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {reversedServiceReceipts.length === 0 && (
+                  <tr>
+                    <td colSpan={8} className="p-8 text-center text-slate-400 text-sm">
+                      {t('No service receipts recorded yet.')}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </>
       ) : (
         <>
