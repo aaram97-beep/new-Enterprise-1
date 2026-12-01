@@ -90,6 +90,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   };
 
   const canEditCustomers = canEdit('customers');
+  const showRoleDropdowns = db.settings.showCustomerListDropdowns !== false;
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4 md:p-6 space-y-4">
@@ -178,45 +179,47 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <label className="block bg-slate-50 rounded-lg px-2 py-1.5">
-                  <span className="block text-[10px] uppercase text-slate-500 font-semibold mb-1">
-                    {t('Account Type')}
-                  </span>
-                  <select
-                    aria-label={`${c.name} ${t('Account Type')}`}
-                    value={accountType}
-                    disabled={!canEditCustomers}
-                    onChange={(e) => handleAccountTypeChange(c, e.target.value as AccountType)}
-                    className="w-full border border-slate-300 rounded-md px-1.5 py-1 text-xs bg-white cursor-pointer disabled:cursor-not-allowed"
-                  >
-                    {ACCOUNT_TYPE_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {t(opt.label)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+              {showRoleDropdowns && (
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <label className="block bg-slate-50 rounded-lg px-2 py-1.5">
+                    <span className="block text-[10px] uppercase text-slate-500 font-semibold mb-1">
+                      {t('Account Type')}
+                    </span>
+                    <select
+                      aria-label={`${c.name} ${t('Account Type')}`}
+                      value={accountType}
+                      disabled={!canEditCustomers}
+                      onChange={(e) => handleAccountTypeChange(c, e.target.value as AccountType)}
+                      className="w-full border border-slate-300 rounded-md px-1.5 py-1 text-xs bg-white cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      {ACCOUNT_TYPE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {t(opt.label)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
-                <label className="block bg-slate-50 rounded-lg px-2 py-1.5">
-                  <span className="block text-[10px] uppercase text-slate-500 font-semibold mb-1">
-                    {t('Money Moves Allowed')}
-                  </span>
-                  <select
-                    aria-label={`${c.name} ${t('Money Moves Allowed')}`}
-                    value={moneyMoves}
-                    disabled={!canEditCustomers}
-                    onChange={(e) => handleMoneyMovesChange(c, e.target.value as AllowedMoneyMoves)}
-                    className="w-full border border-slate-300 rounded-md px-1.5 py-1 text-xs bg-white cursor-pointer disabled:cursor-not-allowed"
-                  >
-                    {MONEY_MOVE_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {t(opt.label)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
+                  <label className="block bg-slate-50 rounded-lg px-2 py-1.5">
+                    <span className="block text-[10px] uppercase text-slate-500 font-semibold mb-1">
+                      {t('Money Moves Allowed')}
+                    </span>
+                    <select
+                      aria-label={`${c.name} ${t('Money Moves Allowed')}`}
+                      value={moneyMoves}
+                      disabled={!canEditCustomers}
+                      onChange={(e) => handleMoneyMovesChange(c, e.target.value as AllowedMoneyMoves)}
+                      className="w-full border border-slate-300 rounded-md px-1.5 py-1 text-xs bg-white cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      {MONEY_MOVE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {t(opt.label)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              )}
 
               {(canLedger || canEditCustomers || canDelete('customers')) && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100 text-xs">
@@ -267,8 +270,12 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
               <th className="text-left px-3 py-2.5">{t('Name')}</th>
               <th className="text-left px-3 py-2.5">{t('Phone')}</th>
               <th className="text-left px-3 py-2.5">{t('Address')}</th>
-              <th className="text-left px-3 py-2.5">{t('Account Type')}</th>
-              <th className="text-left px-3 py-2.5">{t('Money Moves Allowed')}</th>
+              {showRoleDropdowns && (
+                <>
+                  <th className="text-left px-3 py-2.5">{t('Account Type')}</th>
+                  <th className="text-left px-3 py-2.5">{t('Money Moves Allowed')}</th>
+                </>
+              )}
               <th className="text-center px-3 py-2.5">{t('Balance')}</th>
               <th className="text-right px-4 py-2.5">{t('Actions')}</th>
             </tr>
@@ -286,36 +293,40 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                   <td className="px-3 py-2.5 text-xs text-slate-500 max-w-xs truncate">
                     {c.address || '—'}
                   </td>
-                  <td className="px-3 py-2">
-                    <select
-                      aria-label={`${c.name} ${t('Account Type')}`}
-                      value={accountType}
-                      disabled={!canEditCustomers}
-                      onChange={(e) => handleAccountTypeChange(c, e.target.value as AccountType)}
-                      className="border border-slate-300 rounded-lg px-2 py-1 text-xs bg-white cursor-pointer disabled:cursor-not-allowed"
-                    >
-                      {ACCOUNT_TYPE_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {t(opt.label)}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
-                  <td className="px-3 py-2">
-                    <select
-                      aria-label={`${c.name} ${t('Money Moves Allowed')}`}
-                      value={moneyMoves}
-                      disabled={!canEditCustomers}
-                      onChange={(e) => handleMoneyMovesChange(c, e.target.value as AllowedMoneyMoves)}
-                      className="border border-slate-300 rounded-lg px-2 py-1 text-xs bg-white cursor-pointer disabled:cursor-not-allowed"
-                    >
-                      {MONEY_MOVE_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {t(opt.label)}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
+                  {showRoleDropdowns && (
+                    <>
+                      <td className="px-3 py-2">
+                        <select
+                          aria-label={`${c.name} ${t('Account Type')}`}
+                          value={accountType}
+                          disabled={!canEditCustomers}
+                          onChange={(e) => handleAccountTypeChange(c, e.target.value as AccountType)}
+                          className="border border-slate-300 rounded-lg px-2 py-1 text-xs bg-white cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          {ACCOUNT_TYPE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {t(opt.label)}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="px-3 py-2">
+                        <select
+                          aria-label={`${c.name} ${t('Money Moves Allowed')}`}
+                          value={moneyMoves}
+                          disabled={!canEditCustomers}
+                          onChange={(e) => handleMoneyMovesChange(c, e.target.value as AllowedMoneyMoves)}
+                          className="border border-slate-300 rounded-lg px-2 py-1 text-xs bg-white cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          {MONEY_MOVE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {t(opt.label)}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                    </>
+                  )}
                   <td
                     className={`text-center py-2.5 font-bold ${
                       bal > 0.005 ? 'text-rose-600' : bal < -0.005 ? 'text-amber-600' : 'text-slate-500'
@@ -371,7 +382,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
             })}
             {list.length === 0 && (
               <tr>
-                <td colSpan={7} className="p-8 text-center text-slate-400 text-sm">
+                <td colSpan={showRoleDropdowns ? 7 : 5} className="p-8 text-center text-slate-400 text-sm">
                   No accounts found.
                 </td>
               </tr>

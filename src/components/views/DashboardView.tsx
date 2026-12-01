@@ -145,16 +145,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenPayment, onO
   return (
     <div className="space-y-4">
       {/* Primary KPI Metrics */}
-      <div className={`grid grid-cols-2 ${isDirectSale ? 'lg:grid-cols-4' : 'lg:grid-cols-5'} gap-3`}>
+      <div className={`grid grid-cols-1 sm:grid-cols-2 ${isDirectSale ? 'lg:grid-cols-4' : 'lg:grid-cols-5'} gap-3`}>
         {canSales && (
-          <div className="bg-white rounded-2xl p-4 border border-slate-200/90 shadow-2xs">
+          <div className="min-w-0 bg-white rounded-2xl p-4 border border-slate-200/90 shadow-2xs">
             <div className="flex items-center justify-between text-slate-500 mb-1">
               <span className="text-[11px] font-semibold uppercase tracking-wider">
                 {t('Accounts Receivable')}
               </span>
-              <Receipt className="w-4 h-4 text-rose-500" />
+              <Receipt className="w-4 h-4 text-rose-500 shrink-0" />
             </div>
-            <div className="text-xl font-bold text-rose-600 flex items-baseline gap-1.5">
+            <div className="text-lg sm:text-xl font-bold text-rose-600 flex flex-wrap items-baseline gap-x-1.5 tabular-nums break-words">
               <span>{fmt(ar)}</span>
               {db.settings.currency && (
                 <span className="text-xs font-semibold text-rose-400">{db.settings.currency}</span>
@@ -164,14 +164,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenPayment, onO
         )}
 
         {canSales && (
-          <div className="bg-white rounded-2xl p-4 border border-slate-200/90 shadow-2xs">
+          <div className="min-w-0 bg-white rounded-2xl p-4 border border-slate-200/90 shadow-2xs">
             <div className="flex items-center justify-between text-slate-500 mb-1">
               <span className="text-[11px] font-semibold uppercase tracking-wider">
                 {t('Sales   Month')}
               </span>
-              <TrendingUp className="w-4 h-4 text-blue-500" />
+              <TrendingUp className="w-4 h-4 text-blue-500 shrink-0" />
             </div>
-            <div className="text-xl font-bold text-slate-900 flex items-baseline gap-1.5">
+            <div className="text-lg sm:text-xl font-bold text-slate-900 flex flex-wrap items-baseline gap-x-1.5 tabular-nums break-words">
               <span>{fmt(monthSales)}</span>
               {db.settings.currency && (
                 <span className="text-xs font-semibold text-slate-400">{db.settings.currency}</span>
@@ -181,14 +181,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenPayment, onO
         )}
 
         {canSales && !isDirectSale && (
-          <div className="bg-white rounded-2xl p-4 border border-slate-200/90 shadow-2xs">
+          <div className="min-w-0 bg-white rounded-2xl p-4 border border-slate-200/90 shadow-2xs">
             <div className="flex items-center justify-between text-slate-500 mb-1">
               <span className="text-[11px] font-semibold uppercase tracking-wider">
                 {t('Backlog Value')}
               </span>
-              <Package className="w-4 h-4 text-indigo-500" />
+              <Package className="w-4 h-4 text-indigo-500 shrink-0" />
             </div>
-            <div className="text-xl font-bold text-indigo-600 flex items-baseline gap-1.5">
+            <div className="text-lg sm:text-xl font-bold text-indigo-600 flex flex-wrap items-baseline gap-x-1.5 tabular-nums break-words">
               <span>{fmt(promisedVal)}</span>
               {db.settings.currency && (
                 <span className="text-xs font-semibold text-indigo-400">{db.settings.currency}</span>
@@ -198,14 +198,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenPayment, onO
         )}
 
         {canPur && (
-          <div className="bg-white rounded-2xl p-4 border border-slate-200/90 shadow-2xs">
+          <div className="min-w-0 bg-white rounded-2xl p-4 border border-slate-200/90 shadow-2xs">
             <div className="flex items-center justify-between text-slate-500 mb-1">
               <span className="text-[11px] font-semibold uppercase tracking-wider">
                 {t('Accounts Payable')}
               </span>
-              <CreditCard className="w-4 h-4 text-amber-500" />
+              <CreditCard className="w-4 h-4 text-amber-500 shrink-0" />
             </div>
-            <div className="text-xl font-bold text-amber-600 flex items-baseline gap-1.5">
+            <div className="text-lg sm:text-xl font-bold text-amber-600 flex flex-wrap items-baseline gap-x-1.5 tabular-nums break-words">
               <span>{maskWorth(ap)}</span>
               {db.settings.currency && (
                 <span className="text-xs font-semibold text-amber-400">{db.settings.currency}</span>
@@ -215,21 +215,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenPayment, onO
         )}
 
         {canMoney && (
-          <div className="bg-white rounded-2xl p-4 border border-slate-200/90 shadow-2xs">
+          <div className="min-w-0 bg-white rounded-2xl p-4 border border-slate-200/90 shadow-2xs">
             <div className="flex items-center justify-between text-slate-500 mb-1">
               <span className="text-[11px] font-semibold uppercase tracking-wider">
                 {t('Banks & Cash')}
               </span>
-              <Landmark className="w-4 h-4 text-emerald-600" />
+              <Landmark className="w-4 h-4 text-emerald-600 shrink-0" />
             </div>
-            <div className="text-xl font-bold text-emerald-700 flex items-baseline gap-1.5">
+            <div className="text-lg sm:text-xl font-bold text-emerald-700 flex flex-wrap items-baseline gap-x-1.5 tabular-nums break-words">
               <span>{maskWorth(totalCash)}</span>
               {db.settings.currency && (
                 <span className="text-xs font-semibold text-emerald-500/80">{db.settings.currency}</span>
               )}
             </div>
             {canChecks && (
-              <div className="text-[10px] text-slate-400 mt-0.5">
+              <div className="text-[10px] text-slate-400 mt-0.5 tabular-nums break-words">
                 {t('Cheques in Hand')}: {maskWorth(totalCheques)} {db.settings.currency || ''}
               </div>
             )}
@@ -238,7 +238,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenPayment, onO
       </div>
 
       {/* Operational Pulse Second Row */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
         <div
           onClick={() => setView('alerts')}
           className="bg-white rounded-2xl p-4 border border-slate-200/90 shadow-2xs cursor-pointer hover:border-blue-400 transition-colors"

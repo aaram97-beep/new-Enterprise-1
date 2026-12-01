@@ -261,6 +261,8 @@ test('RBAC: isPermKeyVisible hides checkboxes for globally disabled features and
   assert.equal(isPermKeyVisible('report_apaging', feats), false);
   assert.equal(isPermKeyVisible('sales', feats), true);
   assert.equal(isPermKeyVisible('report_aging', feats), true);
+  assert.equal(isPermKeyVisible('report_discounts', feats), true);
+  assert.equal(isPermKeyVisible('report_discounts', { ...feats, sales: false }), false);
 
   // Confirm no "Gov Checks" remains in edit/delete perm labels
   assert.equal(DELETE_PERM_KEYS.find((x) => x.k === 'delete_checks')?.label, 'Delete Checks');
@@ -276,4 +278,18 @@ test('RBAC: isPermKeyVisible hides checkboxes for globally disabled features and
   assert.equal(hasSectionAccess(adminUser, feats, 'deliveries', false, true), false);
   assert.equal(hasSectionAccess(cashierUser, feats, 'deliveries', false, true), false);
   assert.equal(hasSectionAccess(cashierUser, feats, 'invoices', false, true), true);
+
+  // Branch staff with standalone expenses permission can access Expenses without ledger/money
+  const branchStaff: User = {
+    ...cashierUser,
+    perms: { sales: true, expenses: true, reports: true, report_expenses: true },
+  };
+  assert.equal(hasSectionAccess(branchStaff, { ...feats, expenses: true }, 'expenses'), true);
+  assert.equal(hasSectionAccess(branchStaff, { ...feats, expenses: true }, 'money'), false);
+  assert.equal(hasSectionAccess(branchStaff, { ...feats, expenses: false }, 'expenses'), false);
+  assert.equal(hasSectionAccess(accountantUser, { ...feats, expenses: true }, 'expenses'), true);
+  assert.equal(isPermKeyVisible('expenses', { ...feats, expenses: true }), true);
+  assert.equal(isPermKeyVisible('expenses', { ...feats, expenses: false }), false);
+  assert.equal(isPermKeyVisible('report_expenses', { ...feats, expenses: true, money: false }), true);
+  assert.equal(isPermKeyVisible('report_expenses', { ...feats, expenses: false, money: false }), false);
 });

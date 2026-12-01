@@ -298,18 +298,18 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ initialCustomerId }) => 
                   )}
                 </div>
 
-                <div className="grid grid-cols-3 gap-2 bg-slate-50 rounded-lg px-2.5 py-2 text-xs tabular-nums">
-                  <div>
+                <div className="grid grid-cols-[repeat(auto-fit,minmax(135px,1fr))] gap-2 bg-slate-50 rounded-lg px-2.5 py-2 text-xs tabular-nums">
+                  <div className="min-w-0">
                     <div className="text-[10px] uppercase text-slate-400">{t('Debit')}</div>
-                    <div className="font-semibold text-rose-600">{r.debit > 0 ? fmt(r.debit) : '—'}</div>
+                    <div className="font-semibold text-rose-600 break-words">{r.debit > 0 ? fmt(r.debit) : '—'}</div>
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <div className="text-[10px] uppercase text-slate-400">{t('Credit')}</div>
-                    <div className="font-semibold text-emerald-600">{r.credit > 0 ? fmt(r.credit) : '—'}</div>
+                    <div className="font-semibold text-emerald-600 break-words">{r.credit > 0 ? fmt(r.credit) : '—'}</div>
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <div className="text-[10px] uppercase text-slate-400">{t('Balance')}</div>
-                    <div className="font-bold text-slate-900">{fmt(r.bal)}</div>
+                    <div className="font-bold text-slate-900 break-words">{fmt(r.bal)}</div>
                   </div>
                 </div>
               </div>

@@ -58,13 +58,13 @@ export const BranchesView: React.FC<BranchesViewProps> = ({ onNewBranch, onEditB
             </div>
 
             <div className="grid grid-cols-2 gap-2 bg-slate-50 rounded-lg px-2.5 py-2 text-xs tabular-nums">
-              <div>
+              <div className="min-w-0">
                 <div className="text-[10px] uppercase text-slate-400">{t('Items')}</div>
-                <div className="font-semibold text-slate-900">{branchDistinctItems(b.id)}</div>
+                <div className="font-semibold text-slate-900 break-words">{branchDistinctItems(b.id)}</div>
               </div>
-              <div>
+              <div className="min-w-0">
                 <div className="text-[10px] uppercase text-slate-400">{t('Stock Value')}</div>
-                <div className="font-bold text-slate-900">{fmt(branchStockValue(b.id))}</div>
+                <div className="font-bold text-slate-900 break-words">{fmt(branchStockValue(b.id))}</div>
               </div>
             </div>
 

@@ -150,18 +150,18 @@ export const ChecksView: React.FC<ChecksViewProps> = ({ onNewCheck, onOpenPayout
                 </span>
               </div>
 
-              <div className="grid grid-cols-3 gap-2 bg-slate-50 rounded-lg px-2.5 py-2 text-xs tabular-nums">
-                <div>
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(135px,1fr))] gap-2 bg-slate-50 rounded-lg px-2.5 py-2 text-xs tabular-nums">
+                <div className="min-w-0">
                   <div className="text-[10px] uppercase text-slate-400">{t('Amount')}</div>
-                  <div className="font-semibold text-slate-900">{fmt(c.amount)}</div>
+                  <div className="font-semibold text-slate-900 break-words">{fmt(c.amount)}</div>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="text-[10px] uppercase text-slate-400">{t('Collected')}</div>
-                  <div className="font-medium text-emerald-600">{fmt(collected)}</div>
+                  <div className="font-medium text-emerald-600 break-words">{fmt(collected)}</div>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="text-[10px] uppercase text-slate-400">{t('Remaining')}</div>
-                  <div className={`font-semibold ${rem > 0.005 ? 'text-rose-600' : 'text-slate-500'}`}>
+                  <div className={`font-semibold break-words ${rem > 0.005 ? 'text-rose-600' : 'text-slate-500'}`}>
                     {fmt(rem)}
                   </div>
                 </div>

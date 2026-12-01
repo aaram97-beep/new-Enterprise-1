@@ -703,6 +703,22 @@ export function generateDocumentHtml(type: string, doc: any, db: DatabaseSchema)
       (tr.note ? `<div class="box" style="margin-top:10px;margin-bottom:12px;font-size:11px;background:#f8fafc;border:1px solid #cbd5e1;padding:8px 12px;border-radius:6px;"><b>Note:</b> ${esc(tr.note)}</div>` : '') +
       `<div class="sign"><div>Dispatched by</div><div>Received by</div></div>` +
       prFoot(db, 'Inter-branch stock transfer • confirm receipt on arrival.');
+  } else if (type === 'expense') {
+    docTitle = 'Expense Voucher';
+    const ex = doc;
+    const acc = db.accounts.find((a) => a.id === ex.accountId);
+    const resolvedBranchId = ex.branchId || acc?.branchId || db.branches[0]?.id || '';
+    const t = `<div class="pr-table-wrap"><table><thead><tr><th>${tx('Expense Type', lang)}</th><th>${tx('Paid From', lang)}</th><th>${tx('Note', lang)}</th><th class="num">${tx('Amount', lang)}</th></tr></thead><tbody>` +
+      `<tr><td><b>${esc(tx(ex.category || 'Other', lang))}</b></td><td>${esc(acc?.name || '—')}</td><td>${esc(ex.note || '—')}</td><td class="num"><b>${fmt(ex.amount || 0)}</b></td></tr>` +
+      `<tr class="grand"><td colspan="3"><b>${tx('TOTAL EXPENSE', lang)}</b></td><td class="num"><b>${fmt(ex.amount || 0)}</b></td></tr></tbody></table></div>`;
+
+    html =
+      prHead(db, tx('Expense Voucher', lang), ex) +
+      `<div class="meta"><div class="box"><div class="lbl">${tx('Branch', lang)}</div><b>${esc(branchName(resolvedBranchId))}</b><div>${tx('Category', lang)}: ${esc(tx(ex.category || 'Other', lang))}</div></div>` +
+      `<div class="box"><div class="lbl">${tx('Payment Account', lang)}</div><b>${esc(acc?.name || '—')}</b><div>${tx('Date', lang)}: ${esc(fmtDate(ex.date))}</div></div></div>` +
+      t +
+      `<div class="sign"><div>${tx('Prepared by', lang)}</div><div>${tx('Approved by', lang)}</div></div>` +
+      prFoot(db, tx('Operating expense voucher • recorded against operating expenses.', lang));
   }
 
   return { html, docTitle: `${docTitle} ${docRef}`.trim(), docRef };

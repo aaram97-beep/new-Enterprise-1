@@ -175,6 +175,7 @@ export function hasSubstantiveBusinessData(db: DatabaseSchema | null | undefined
     db.settings.isBranchCompany === true ||
     Number(db.settings.moneyDecimals ?? 2) !== 2 ||
     db.settings.showInOtherBranchStatus === false ||
+    db.settings.showCustomerListDropdowns === false ||
     hasDisabledFeature;
 
   if (settingsCustomizedFromSeed) return true;

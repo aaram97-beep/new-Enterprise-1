@@ -1,12 +1,56 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useIMS } from '../../context/IMSContext';
-import { FEATURE_KEYS } from '../../data/constants';
+import { EXPENSE_CATS, FEATURE_KEYS } from '../../data/constants';
 import { getGlobalTrackingMode, getGlobalTrackFlags } from '../../utils/tracking';
+import { resolveExpenseCategories } from '../../utils/expenses';
 import type { TrackingMode } from '../../types';
-import { Upload, Trash2 } from 'lucide-react';
+import { Upload, Trash2, Plus, RotateCcw, X } from 'lucide-react';
 
 export const SettingsView: React.FC = () => {
   const { db, setDb, audit, sessionUser, theme, setTheme, toastMsg, t } = useIMS();
+  const [newExpCategory, setNewExpCategory] = useState('');
+  const expenseCategories = resolveExpenseCategories(db.settings);
+
+  const handleAddExpenseCategory = () => {
+    const trimmed = newExpCategory.trim();
+    if (!trimmed) return;
+    if (expenseCategories.some((c) => c.toLowerCase() === trimmed.toLowerCase())) {
+      toastMsg(t('Category already exists'), 'error');
+      return;
+    }
+    const next = [...expenseCategories, trimmed];
+    setDb((p) => ({
+      ...p,
+      settings: { ...p.settings, expenseCategories: next },
+    }));
+    setNewExpCategory('');
+    audit('Settings', `Added expense category "${trimmed}"`);
+    toastMsg(t('Expense category added'));
+  };
+
+  const handleRemoveExpenseCategory = (cat: string) => {
+    if (expenseCategories.length <= 1) {
+      toastMsg(t('At least one expense category is required'), 'error');
+      return;
+    }
+    const next = expenseCategories.filter((c) => c !== cat);
+    setDb((p) => ({
+      ...p,
+      settings: { ...p.settings, expenseCategories: next },
+    }));
+    audit('Settings', `Removed expense category "${cat}"`);
+    toastMsg(t('Expense category removed'));
+  };
+
+  const handleResetExpenseCategories = () => {
+    const defaults = [...EXPENSE_CATS];
+    setDb((p) => ({
+      ...p,
+      settings: { ...p.settings, expenseCategories: defaults },
+    }));
+    audit('Settings', 'Reset expense categories to defaults');
+    toastMsg(t('Expense categories reset to defaults'));
+  };
 
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files && e.target.files[0];
@@ -440,6 +484,47 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
 
+        {/* Customers List Inline Dropdowns Toggle */}
+        <div className="sm:col-span-2">
+          <div className="flex items-start gap-3 p-3.5 bg-slate-50 border border-slate-200/90 rounded-2xl">
+            <input
+              type="checkbox"
+              id="showCustomerListDropdowns"
+              checked={db.settings.showCustomerListDropdowns !== false}
+              onChange={(e) => {
+                const val = e.target.checked;
+                setDb((p) => ({
+                  ...p,
+                  settings: { ...p.settings, showCustomerListDropdowns: val },
+                }));
+                audit(
+                  'Settings',
+                  `Customers list Account Type & Money Moves dropdowns ${val ? 'shown' : 'hidden'}`
+                );
+                toastMsg(
+                  val
+                    ? t('Customers list account dropdowns shown')
+                    : t('Customers list account dropdowns hidden')
+                );
+              }}
+              className="w-5 h-5 mt-0.5 rounded text-blue-600 focus:ring-blue-500 cursor-pointer"
+            />
+            <div className="space-y-0.5 flex-1">
+              <label
+                htmlFor="showCustomerListDropdowns"
+                className="block text-sm font-bold text-slate-800 cursor-pointer"
+              >
+                {t('Show Account Type & Money Moves Dropdowns in Customers List')}
+              </label>
+              <p className="text-xs text-slate-500">
+                {t(
+                  'When enabled, Account Type and Money Moves Allowed dropdowns appear directly in the Customers list. Uncheck to hide them from the list—they remain available when creating or editing an account.'
+                )}
+              </p>
+            </div>
+          </div>
+        </div>
+
         {getGlobalTrackFlags(db.settings).trackExpiry ? (
           <div>
             <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
@@ -470,6 +555,72 @@ export const SettingsView: React.FC = () => {
             />
           </div>
         )}
+
+        {/* Expense Categories Manager */}
+        <div className="sm:col-span-2 pt-4 border-t border-slate-100">
+          <div className="p-3.5 bg-slate-50 border border-slate-200/90 rounded-2xl space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-bold text-slate-800">{t('Expense Categories')}</div>
+                <p className="text-xs text-slate-500">
+                  {t('Customize the dropdown list of operating expense types available across all branches.')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleResetExpenseCategories}
+                className="text-xs font-semibold text-slate-600 hover:text-slate-900 border border-slate-300 bg-white hover:bg-slate-100 rounded-xl px-2.5 py-1.5 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                {t('Reset Defaults')}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {expenseCategories.map((cat) => (
+                <span
+                  key={cat}
+                  className="inline-flex items-center gap-1.5 bg-white border border-slate-200 text-slate-700 text-xs font-medium px-2.5 py-1 rounded-lg"
+                >
+                  <span>{t(cat)}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveExpenseCategory(cat)}
+                    title={t('Remove')}
+                    aria-label={`${t('Remove')} ${cat}`}
+                    className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </span>
+              ))}
+            </div>
+
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={newExpCategory}
+                onChange={(e) => setNewExpCategory(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddExpenseCategory();
+                  }
+                }}
+                placeholder={t('Add expense category (e.g. Fuel, Marketing)...')}
+                className="flex-1 border border-slate-300 rounded-xl px-3 py-1.5 text-sm bg-white"
+              />
+              <button
+                type="button"
+                onClick={handleAddExpenseCategory}
+                className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {t('Add')}
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Logo Upload Section */}

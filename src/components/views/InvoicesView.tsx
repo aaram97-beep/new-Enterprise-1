@@ -165,18 +165,18 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-3 gap-2 bg-slate-50 rounded-lg px-2.5 py-2 text-xs tabular-nums">
-                <div>
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(135px,1fr))] gap-2 bg-slate-50 rounded-lg px-2.5 py-2 text-xs tabular-nums">
+                <div className="min-w-0">
                   <div className="text-[10px] uppercase text-slate-400">{t('Total')}</div>
-                  <div className="font-semibold text-slate-900">{fmt(total)}</div>
+                  <div className="font-semibold text-slate-900 break-words">{fmt(total)}</div>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="text-[10px] uppercase text-slate-400">{t('Paid')}</div>
-                  <div className="font-medium text-emerald-600">{fmt(paid)}</div>
+                  <div className="font-medium text-emerald-600 break-words">{fmt(paid)}</div>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="text-[10px] uppercase text-slate-400">{t('Balance')}</div>
-                  <div className={`font-semibold ${bal > 0.005 ? 'text-rose-600' : 'text-slate-500'}`}>
+                  <div className={`font-semibold break-words ${bal > 0.005 ? 'text-rose-600' : 'text-slate-500'}`}>
                     {fmt(bal)}
                   </div>
                 </div>

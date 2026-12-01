@@ -131,6 +131,9 @@ function migrateDb(rawDb: any, recomputeStocks = false): DatabaseSchema {
   if (db.settings.showInOtherBranchStatus === undefined) {
     db.settings.showInOtherBranchStatus = true;
   }
+  if (db.settings.showCustomerListDropdowns === undefined) {
+    db.settings.showCustomerListDropdowns = true;
+  }
   if (db.settings.moneyDecimals === undefined) {
     db.settings.moneyDecimals = 2;
   }
@@ -2681,17 +2684,26 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (isExisting && !checkCanEdit(sessionUser, 'expenses')) {
         return { ok: false, error: 'Permission denied: You do not have permission to edit expenses.' };
       }
+      if (sessionUser && sessionUser.role !== 'admin') {
+        const targetBranch =
+          exp.branchId ||
+          db.accounts.find((a) => a.id === exp.accountId)?.branchId ||
+          '';
+        if (targetBranch && !(sessionUser.branchIds || []).includes(targetBranch)) {
+          return { ok: false, error: 'Permission denied: You do not have access to this branch.' };
+        }
+      }
       setDb((prev) => {
         const expenses = isExisting
           ? prev.expenses.map((e) => (e.id === exp.id ? exp : e))
           : [...prev.expenses, exp];
-        audit('Expense', `${exp.no}   ${exp.category}   ${exp.amount}`);
+        audit(isExisting ? 'Expense updated' : 'Expense', `${exp.no}   ${exp.category}   ${exp.amount}`);
         return { ...prev, expenses };
       });
-      toastMsg(`Expense ${exp.no} recorded`);
+      toastMsg(isExisting ? `Expense ${exp.no} updated` : `Expense ${exp.no} recorded`);
       return { ok: true };
     },
-    [db.expenses, audit, toastMsg, sessionUser]
+    [db.expenses, db.accounts, audit, toastMsg, sessionUser]
   );
 
   const deleteExpense = useCallback(
@@ -2701,6 +2713,17 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         audit('Unauthorized delete attempt blocked', `Expense ${exp.no}`);
         return;
       }
+      if (sessionUser && sessionUser.role !== 'admin') {
+        const targetBranch =
+          exp.branchId ||
+          db.accounts.find((a) => a.id === exp.accountId)?.branchId ||
+          '';
+        if (targetBranch && !(sessionUser.branchIds || []).includes(targetBranch)) {
+          toastMsg('Permission denied: You do not have access to this branch.', 'error');
+          audit('Unauthorized delete attempt blocked', `Expense ${exp.no} (branch ${targetBranch})`);
+          return;
+        }
+      }
       setDb((prev) => {
         const expenses = prev.expenses.filter((x) => x.id !== exp.id);
         audit('Expense deleted', exp.no);
@@ -2708,7 +2731,7 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       toastMsg('Expense deleted');
     },
-    [audit, toastMsg, sessionUser]
+    [db.accounts, audit, toastMsg, sessionUser]
   );
 
   // Preserve the currently authenticated Firebase admin user on workspace-wide reset/restore

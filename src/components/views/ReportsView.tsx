@@ -6,26 +6,51 @@ import { custBalance, lineNet } from '../../utils/calculations';
 import { exportCSV } from '../../utils/exportImport';
 import { getGlobalTrackFlags } from '../../utils/tracking';
 import { computeItemCostProfitRows } from '../../utils/landedCost';
+import {
+  computeInvoiceDiscountReport,
+  type DiscountScopeFilter,
+} from '../../utils/discountReport';
+import {
+  computeExpensesReport,
+  resolveExpenseCategories,
+} from '../../utils/expenses';
+import { ExpenseCategoryPieCard } from '../common/ExpenseCategoryPieCard';
 import { Download } from 'lucide-react';
 
 export const ReportsView: React.FC = () => {
-  const { db, stockOf, t, canAccess, canViewReport, canViewCost, canViewCompanyWorth, maskCost } = useIMS();
+  const { db, sessionUser, stockOf, t, canAccess, canViewReport, canViewCost, canViewCompanyWorth, maskCost } = useIMS();
   const canSales = canAccess('sales');
   const canPur = canAccess('purchasing');
   const canInv = canAccess('inventory');
   const canDisposals = canAccess('disposals');
   const canBarter = canAccess('barter');
+  const canExpenses = canAccess('expenses') || canAccess('money') || canAccess('reports');
   const isDirectSale = db.settings.directSaleMode === true;
   const { trackLot, trackExpiry } = getGlobalTrackFlags(db.settings);
   const today = todayStr();
   const [reportKind, setReportKind] = useState<
-    'aging' | 'valuation' | 'cost_profit' | 'itemcard' | 'movement' | 'loss' | 'audit'
+    'aging' | 'discounts' | 'expenses' | 'valuation' | 'cost_profit' | 'itemcard' | 'movement' | 'loss' | 'audit'
   >('aging');
 
   // A/R Aging state
   const [agingSearch, setAgingSearch] = useState('');
   const [agingSortAsc, setAgingSortAsc] = useState(false);
   const agingBucketKeys = ['0-30', '31-60', '61-90', '90+'];
+
+  // Discounts Report state
+  const [discScope, setDiscScope] = useState<DiscountScopeFilter>('all');
+  const [discSearch, setDiscSearch] = useState('');
+  const [discRange, setDiscRange] = useState({ from: addDays(today, -365), to: today });
+  const [discBranch, setDiscBranch] = useState<string>('0');
+  const [discViewMode, setDiscViewMode] = useState<'entries' | 'customers'>('entries');
+
+  // Expenses Report state
+  const [expSearch, setExpSearch] = useState('');
+  const [expBranch, setExpBranch] = useState<string>('0');
+  const [expCategory, setExpCategory] = useState<string>('');
+  const [expRange, setExpRange] = useState({ from: addDays(today, -365), to: today });
+  const [expIncludeService, setExpIncludeService] = useState<boolean>(false);
+  const [expViewMode, setExpViewMode] = useState<'entries' | 'category' | 'branch'>('entries');
 
   // Valuation state
   const [valBranch, setValBranch] = useState<string>('0');
@@ -306,8 +331,46 @@ export const ReportsView: React.FC = () => {
     potentialProfit: r2(costProfitRows.reduce((s, r) => s + r.potentialProfit, 0)),
   };
 
+  const allowedBranchIds =
+    sessionUser && sessionUser.role !== 'admin' ? sessionUser.branchIds || [] : null;
+  const accessibleBranches = allowedBranchIds
+    ? db.branches.filter((b) => allowedBranchIds.includes(b.id))
+    : db.branches;
+
+  const discountReport = computeInvoiceDiscountReport(db, {
+    scope: discScope,
+    from: discRange.from,
+    to: discRange.to,
+    branchId: discBranch,
+    allowedBranchIds,
+    search: discSearch,
+  });
+
+  const expenseReport = computeExpensesReport(db, {
+    branchId: expBranch,
+    allowedBranchIds,
+    category: expCategory,
+    from: expRange.from,
+    to: expRange.to,
+    search: expSearch,
+    includeUnlinkedServiceReceipts: expIncludeService,
+  });
+
+  const expenseCategoriesList = (() => {
+    const base = resolveExpenseCategories(db.settings);
+    const set = new Set(base);
+    (db.expenses || []).forEach((e) => {
+      const c = (e.category || '').trim();
+      if (c) set.add(c);
+    });
+    if (expIncludeService) set.add('Service Bills (Unlinked)');
+    return Array.from(set);
+  })();
+
   const allReportTabs = [
     { id: 'aging', label: 'A/R Aging' },
+    { id: 'discounts', label: 'Discounts Report' },
+    { id: 'expenses', label: 'Expenses Report' },
     { id: 'valuation', label: 'Stock Valuation' },
     { id: 'cost_profit', label: 'Item Cost & Profit' },
     { id: 'itemcard', label: 'Item Card' },
@@ -317,7 +380,8 @@ export const ReportsView: React.FC = () => {
   ];
 
   const reportTabs = allReportTabs.filter((tItem) => {
-    if (tItem.id === 'aging' && !canSales) return false;
+    if ((tItem.id === 'aging' || tItem.id === 'discounts') && !canSales) return false;
+    if (tItem.id === 'expenses' && !canExpenses) return false;
     if (
       (tItem.id === 'valuation' ||
         tItem.id === 'cost_profit' ||
@@ -400,13 +464,15 @@ export const ReportsView: React.FC = () => {
             </button>
           </div>
 
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
             {agingBucketKeys.map((bk) => (
-              <div key={bk} className="rounded-xl border border-slate-200 p-3 bg-slate-50/50">
+              <div key={bk} className="min-w-0 rounded-xl border border-slate-200 p-3 bg-slate-50/50">
                 <div className="text-[11px] uppercase tracking-wider font-semibold text-slate-500 mb-0.5">
                   {bk} days
                 </div>
-                <div className="text-lg font-bold text-slate-900">{fmt(agingSum(bk))}</div>
+                <div className="text-base sm:text-lg font-bold text-slate-900 tabular-nums break-words">
+                  {fmt(agingSum(bk))}
+                </div>
               </div>
             ))}
           </div>
@@ -445,6 +511,392 @@ export const ReportsView: React.FC = () => {
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* Tab: Discounts Report */}
+      {activeReport === 'discounts' && (
+        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4 md:p-6 space-y-4">
+          <div className="flex flex-wrap items-center gap-2 md:gap-3">
+            <h2 className="font-bold text-base md:text-lg text-slate-900 flex-1 min-w-[160px]">
+              {t('Discounts Report')}
+            </h2>
+            <input
+              type="text"
+              value={discSearch}
+              onChange={(e) => setDiscSearch(e.target.value)}
+              placeholder={t('Search invoice / customer / item')}
+              className="border border-slate-300 rounded-xl px-3 py-1.5 text-xs sm:text-sm w-full sm:w-48 bg-white"
+            />
+            <select
+              aria-label={t('Discount type filter')}
+              value={discScope}
+              onChange={(e) => setDiscScope(e.target.value as DiscountScopeFilter)}
+              className="border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs sm:text-sm bg-white cursor-pointer"
+            >
+              <option value="all">{t('All discounts')}</option>
+              <option value="item">{t('On-item discount')}</option>
+              <option value="invoice">{t('On-invoice discount')}</option>
+            </select>
+            <select
+              aria-label={t('Branch')}
+              value={discBranch}
+              onChange={(e) => setDiscBranch(e.target.value)}
+              className="border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs sm:text-sm bg-white cursor-pointer"
+            >
+              <option value="0">{t('All branches')}</option>
+              {accessibleBranches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+            <label className="text-xs text-slate-500 flex items-center gap-1">
+              {t('From')}{' '}
+              <input
+                type="date"
+                value={discRange.from}
+                onChange={(e) => setDiscRange((p) => ({ ...p, from: e.target.value }))}
+                className="border border-slate-300 rounded-lg px-2 py-1 text-xs"
+              />
+            </label>
+            <label className="text-xs text-slate-500 flex items-center gap-1">
+              {t('To')}{' '}
+              <input
+                type="date"
+                value={discRange.to}
+                onChange={(e) => setDiscRange((p) => ({ ...p, to: e.target.value }))}
+                className="border border-slate-300 rounded-lg px-2 py-1 text-xs"
+              />
+            </label>
+            <div className="inline-flex rounded-xl border border-slate-200 overflow-hidden bg-slate-50 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setDiscViewMode('entries')}
+                className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${
+                  discViewMode === 'entries'
+                    ? 'bg-blue-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {t('Detailed Entries')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDiscViewMode('customers')}
+                className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${
+                  discViewMode === 'customers'
+                    ? 'bg-blue-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {t('By Customer')}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                discViewMode === 'customers'
+                  ? exportCSV(
+                      'invoice-discounts-by-customer',
+                      discountReport.summary.byCustomer.map((c) => ({
+                        customer: c.customerName,
+                        invoicesCount: c.invoiceCount,
+                        onItemDiscount: c.onItemDiscount,
+                        onInvoiceDiscount: c.onInvoiceDiscount,
+                        totalDiscount: c.totalDiscount,
+                      }))
+                    )
+                  : exportCSV(
+                      'invoice-discounts',
+                      discountReport.entries.map((r) => ({
+                        date: r.date,
+                        invoiceNo: r.invoiceNo,
+                        customer: r.customerName,
+                        branch: r.branchName,
+                        discountType: r.kind === 'item' ? 'On-item discount' : 'On-invoice discount',
+                        item: r.itemName,
+                        qty: r.qty ?? '',
+                        baseAmount: r.baseAmount,
+                        discountEntered: r.discType === 'pct' ? `${r.discVal}%` : r.discVal,
+                        discountGiven: r.discountGiven,
+                        netAmount: r.netAmount,
+                      }))
+                    )
+              }
+              title="Export CSV"
+              className="bg-emerald-600 hover:bg-emerald-700 text-white p-2 rounded-xl text-xs flex items-center justify-center cursor-pointer shadow-md shadow-emerald-500/20"
+            >
+              <Download className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="min-w-0 rounded-xl border border-slate-200 p-3 bg-rose-50/50">
+              <div className="text-[11px] uppercase tracking-wider font-semibold text-rose-700">
+                {t('Total Discounts Given')}
+              </div>
+              <div className="text-base sm:text-lg font-bold text-rose-700 tabular-nums break-words mt-0.5">
+                {fmt(discountReport.summary.totalDiscount)}
+              </div>
+            </div>
+            <div className="min-w-0 rounded-xl border border-slate-200 p-3 bg-amber-50/50">
+              <div className="text-[11px] uppercase tracking-wider font-semibold text-amber-700">
+                {t('On-Item Discounts')}
+              </div>
+              <div className="text-base sm:text-lg font-bold text-amber-800 tabular-nums break-words mt-0.5">
+                {fmt(discountReport.summary.onItemDiscount)}
+              </div>
+            </div>
+            <div className="min-w-0 rounded-xl border border-slate-200 p-3 bg-indigo-50/50">
+              <div className="text-[11px] uppercase tracking-wider font-semibold text-indigo-700">
+                {t('On-Invoice Discounts')}
+              </div>
+              <div className="text-base sm:text-lg font-bold text-indigo-800 tabular-nums break-words mt-0.5">
+                {fmt(discountReport.summary.onInvoiceDiscount)}
+              </div>
+            </div>
+            <div className="min-w-0 rounded-xl border border-slate-200 p-3 bg-slate-50/70">
+              <div className="text-[11px] uppercase tracking-wider font-semibold text-slate-500">
+                {t('Discounted Invoices')}
+              </div>
+              <div className="text-base sm:text-lg font-bold text-slate-900 tabular-nums break-words mt-0.5">
+                {discountReport.summary.discountedInvoicesCount}{' '}
+                <span className="text-xs font-medium text-slate-500">
+                  ({discountReport.summary.discountedCustomersCount} {t('customers')})
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {discViewMode === 'entries' ? (
+            <>
+              {/* Mobile Discount Entries */}
+              <div className="md:hidden border border-slate-200 rounded-xl divide-y divide-slate-200 overflow-hidden bg-white">
+                {discountReport.entries.map((r) => (
+                  <div key={r.key} className="p-3.5 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-xs font-bold text-slate-900">{r.invoiceNo}</span>
+                          <span className="text-xs text-slate-500">{fmtDate(r.date)}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                              r.kind === 'item'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-indigo-100 text-indigo-800'
+                            }`}
+                          >
+                            {t(r.kind === 'item' ? 'On-Item' : 'On-Invoice')}
+                          </span>
+                        </div>
+                        <div className="font-semibold text-sm text-slate-900 mt-0.5 break-words">
+                          {r.customerName}
+                        </div>
+                        <div className="text-xs text-slate-600 break-words">
+                          {r.kind === 'item'
+                            ? `${r.itemName}${r.qty !== null ? ` × ${r.qty}` : ''}`
+                            : t('Order / Invoice Discount')}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-[10px] uppercase text-slate-400">{t('Discount')}</div>
+                        <div className="font-bold text-sm text-rose-600 tabular-nums">
+                          {fmt(r.discountGiven)}
+                        </div>
+                        <div className="text-[10px] text-slate-500 tabular-nums">
+                          {r.discType === 'pct' ? `${r.discVal}%` : fmt(r.discVal)}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 bg-slate-50 rounded-lg px-2.5 py-2 text-xs tabular-nums">
+                      <div className="min-w-0">
+                        <div className="text-[10px] uppercase text-slate-400">{t('Original Amount')}</div>
+                        <div className="font-medium text-slate-700 break-words">{fmt(r.baseAmount)}</div>
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-[10px] uppercase text-slate-400">{t('Net Amount')}</div>
+                        <div className="font-semibold text-slate-900 break-words">{fmt(r.netAmount)}</div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+                {discountReport.entries.length === 0 && (
+                  <div className="p-8 text-center text-slate-400 text-sm">
+                    {t('No discounted invoices found for the selected filters.')}
+                  </div>
+                )}
+              </div>
+
+              {/* Desktop Discount Entries Table */}
+              <div className="hidden md:block overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-sm">
+                  <thead className="text-[11px] text-slate-500 uppercase bg-slate-50 border-b border-slate-200">
+                    <tr>
+                      <th className="text-left px-3 py-2.5">{t('Date')}</th>
+                      <th className="text-left px-3 py-2.5">{t('Invoice')}</th>
+                      <th className="text-left px-3 py-2.5">{t('Customer')}</th>
+                      <th className="text-left px-3 py-2.5">{t('Branch')}</th>
+                      <th className="text-center px-3 py-2.5">{t('Type')}</th>
+                      <th className="text-left px-3 py-2.5">{t('Item')}</th>
+                      <th className="text-right px-3 py-2.5">{t('Original Amount')}</th>
+                      <th className="text-center px-3 py-2.5">{t('Discount Entered')}</th>
+                      <th className="text-right px-3 py-2.5">{t('Discount Given')}</th>
+                      <th className="text-right px-3 py-2.5">{t('Net Amount')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {discountReport.entries.map((r) => (
+                      <tr key={r.key} className="hover:bg-slate-50/70">
+                        <td className="px-3 py-2.5 text-xs text-slate-500 whitespace-nowrap">
+                          {fmtDate(r.date)}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono text-xs font-semibold text-slate-900 whitespace-nowrap">
+                          {r.invoiceNo}
+                        </td>
+                        <td className="px-3 py-2.5 font-medium text-slate-900">{r.customerName}</td>
+                        <td className="px-3 py-2.5 text-xs text-slate-600">{r.branchName}</td>
+                        <td className="px-3 py-2.5 text-center">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap ${
+                              r.kind === 'item'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-indigo-100 text-indigo-800'
+                            }`}
+                          >
+                            {t(r.kind === 'item' ? 'On-Item' : 'On-Invoice')}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-xs text-slate-700">
+                          {r.kind === 'item' ? (
+                            <span>
+                              {r.itemName}
+                              {r.qty !== null && (
+                                <span className="text-slate-400 ml-1">× {r.qty}</span>
+                              )}
+                            </span>
+                          ) : (
+                            <span className="italic text-slate-500">{t('Order / Invoice Discount')}</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-xs text-slate-600 tabular-nums">
+                          {fmt(r.baseAmount)}
+                        </td>
+                        <td className="px-3 py-2.5 text-center text-xs font-mono text-slate-600 tabular-nums">
+                          {r.discType === 'pct' ? `${r.discVal}%` : fmt(r.discVal)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-bold text-rose-600 tabular-nums">
+                          {fmt(r.discountGiven)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-semibold text-slate-900 tabular-nums">
+                          {fmt(r.netAmount)}
+                        </td>
+                      </tr>
+                    ))}
+                    {discountReport.entries.length === 0 && (
+                      <tr>
+                        <td colSpan={10} className="p-8 text-center text-slate-400 text-sm">
+                          {t('No discounted invoices found for the selected filters.')}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          ) : (
+            <>
+              {/* Mobile By-Customer Discount Summary */}
+              <div className="md:hidden border border-slate-200 rounded-xl divide-y divide-slate-200 overflow-hidden bg-white">
+                {discountReport.summary.byCustomer.map((c) => (
+                  <div key={c.customerId} className="p-3.5 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-sm text-slate-900 break-words">
+                          {c.customerName}
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          {c.invoiceCount} {t('invoices')}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-[10px] uppercase text-slate-400">
+                          {t('Total Discounts Given')}
+                        </div>
+                        <div className="font-bold text-sm text-rose-600 tabular-nums">
+                          {fmt(c.totalDiscount)}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 bg-slate-50 rounded-lg px-2.5 py-2 text-xs tabular-nums">
+                      <div className="min-w-0">
+                        <div className="text-[10px] uppercase text-slate-400">
+                          {t('On-Item Discounts')}
+                        </div>
+                        <div className="font-semibold text-amber-800 break-words">
+                          {fmt(c.onItemDiscount)}
+                        </div>
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-[10px] uppercase text-slate-400">
+                          {t('On-Invoice Discounts')}
+                        </div>
+                        <div className="font-semibold text-indigo-800 break-words">
+                          {fmt(c.onInvoiceDiscount)}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+                {discountReport.summary.byCustomer.length === 0 && (
+                  <div className="p-8 text-center text-slate-400 text-sm">
+                    {t('No discounted invoices found for the selected filters.')}
+                  </div>
+                )}
+              </div>
+
+              {/* Desktop By-Customer Discount Summary Table */}
+              <div className="hidden md:block overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-sm">
+                  <thead className="text-[11px] text-slate-500 uppercase bg-slate-50 border-b border-slate-200">
+                    <tr>
+                      <th className="text-left px-3 py-2.5">{t('Customer')}</th>
+                      <th className="text-center px-3 py-2.5">{t('Invoices Count')}</th>
+                      <th className="text-right px-3 py-2.5">{t('On-Item Discounts')}</th>
+                      <th className="text-right px-3 py-2.5">{t('On-Invoice Discounts')}</th>
+                      <th className="text-right px-3 py-2.5">{t('Total Discounts Given')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {discountReport.summary.byCustomer.map((c) => (
+                      <tr key={c.customerId} className="hover:bg-slate-50/70">
+                        <td className="px-3 py-2.5 font-medium text-slate-900">{c.customerName}</td>
+                        <td className="px-3 py-2.5 text-center text-xs text-slate-600 tabular-nums">
+                          {c.invoiceCount}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-medium text-amber-800 tabular-nums">
+                          {fmt(c.onItemDiscount)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-medium text-indigo-800 tabular-nums">
+                          {fmt(c.onInvoiceDiscount)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-bold text-rose-600 tabular-nums">
+                          {fmt(c.totalDiscount)}
+                        </td>
+                      </tr>
+                    ))}
+                    {discountReport.summary.byCustomer.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="p-8 text-center text-slate-400 text-sm">
+                          {t('No discounted invoices found for the selected filters.')}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -610,27 +1062,27 @@ export const ReportsView: React.FC = () => {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="rounded-xl border border-slate-200 p-3 bg-slate-50/70">
+            <div className="min-w-0 rounded-xl border border-slate-200 p-3 bg-slate-50/70">
               <div className="text-[11px] uppercase tracking-wider font-semibold text-slate-500">
                 {t('Inventory Cost Value')}
               </div>
-              <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+              <div className="text-lg font-bold text-slate-900 tabular-nums break-words mt-0.5">
                 {canViewCost() && canViewCompanyWorth() ? fmt(cpTotals.stockValue) : '***'}
               </div>
             </div>
-            <div className="rounded-xl border border-slate-200 p-3 bg-blue-50/50">
+            <div className="min-w-0 rounded-xl border border-slate-200 p-3 bg-blue-50/50">
               <div className="text-[11px] uppercase tracking-wider font-semibold text-blue-700">
                 {t('Potential Sales Value')}
               </div>
-              <div className="text-lg font-bold text-blue-900 tabular-nums mt-0.5">
+              <div className="text-lg font-bold text-blue-900 tabular-nums break-words mt-0.5">
                 {canViewCompanyWorth() ? fmt(cpTotals.potentialRevenue) : '***'}
               </div>
             </div>
-            <div className="rounded-xl border border-slate-200 p-3 bg-emerald-50/50">
+            <div className="min-w-0 rounded-xl border border-slate-200 p-3 bg-emerald-50/50">
               <div className="text-[11px] uppercase tracking-wider font-semibold text-emerald-700">
                 {t('Potential Profit')}
               </div>
-              <div className="text-lg font-bold text-emerald-700 tabular-nums mt-0.5">
+              <div className="text-lg font-bold text-emerald-700 tabular-nums break-words mt-0.5">
                 {canViewCost() && canViewCompanyWorth() ? fmt(cpTotals.potentialProfit) : '***'}
               </div>
             </div>
@@ -928,6 +1380,353 @@ export const ReportsView: React.FC = () => {
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* Tab: Expenses Report */}
+      {activeReport === 'expenses' && (
+        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4 md:p-6 space-y-4">
+          <div className="flex flex-wrap items-center gap-2 md:gap-3">
+            <h2 className="font-bold text-base md:text-lg text-slate-900 flex-1 min-w-[160px]">
+              {t('Expenses Report')}
+            </h2>
+            <input
+              type="text"
+              value={expSearch}
+              onChange={(e) => setExpSearch(e.target.value)}
+              placeholder={t('Search voucher / type / account / note')}
+              className="border border-slate-300 rounded-xl px-3 py-1.5 text-xs sm:text-sm w-full sm:w-48 bg-white"
+            />
+            <select
+              aria-label={t('Expense Type')}
+              value={expCategory}
+              onChange={(e) => setExpCategory(e.target.value)}
+              className="border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs sm:text-sm bg-white cursor-pointer"
+            >
+              <option value="">{t('All categories')}</option>
+              {expenseCategoriesList.map((c) => (
+                <option key={c} value={c}>
+                  {t(c)}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label={t('Branch')}
+              value={expBranch}
+              onChange={(e) => setExpBranch(e.target.value)}
+              className="border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs sm:text-sm bg-white cursor-pointer"
+            >
+              <option value="0">{t('All branches')}</option>
+              {accessibleBranches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+            <label className="text-xs text-slate-500 flex items-center gap-1">
+              {t('From')}{' '}
+              <input
+                type="date"
+                value={expRange.from}
+                onChange={(e) => setExpRange((p) => ({ ...p, from: e.target.value }))}
+                className="border border-slate-300 rounded-lg px-2 py-1 text-xs"
+              />
+            </label>
+            <label className="text-xs text-slate-500 flex items-center gap-1">
+              {t('To')}{' '}
+              <input
+                type="date"
+                value={expRange.to}
+                onChange={(e) => setExpRange((p) => ({ ...p, to: e.target.value }))}
+                className="border border-slate-300 rounded-lg px-2 py-1 text-xs"
+              />
+            </label>
+            <div className="inline-flex rounded-xl border border-slate-200 overflow-hidden bg-slate-50 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setExpViewMode('entries')}
+                className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${
+                  expViewMode === 'entries'
+                    ? 'bg-blue-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {t('Detailed Entries')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setExpViewMode('category')}
+                className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${
+                  expViewMode === 'category'
+                    ? 'bg-blue-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {t('By Category')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setExpViewMode('branch')}
+                className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${
+                  expViewMode === 'branch'
+                    ? 'bg-blue-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {t('By Branch')}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (expViewMode === 'category') {
+                  exportCSV(
+                    'expenses-by-category',
+                    expenseReport.summary.byCategory.map((c) => ({
+                      category: c.category,
+                      entries: c.entryCount,
+                      totalAmount: c.totalAmount,
+                    }))
+                  );
+                } else if (expViewMode === 'branch') {
+                  exportCSV(
+                    'expenses-by-branch',
+                    expenseReport.summary.byBranch.map((b) => ({
+                      branch: b.branchName,
+                      entries: b.entryCount,
+                      totalAmount: b.totalAmount,
+                    }))
+                  );
+                } else {
+                  exportCSV(
+                    'expenses-report',
+                    expenseReport.entries.map((r) => ({
+                      no: r.no,
+                      date: r.date,
+                      source: r.source,
+                      branch: r.branchName,
+                      category: r.category,
+                      accountOrProvider: r.accountName,
+                      amount: r.amount,
+                      note: r.note,
+                    }))
+                  );
+                }
+              }}
+              title="Export CSV"
+              className="bg-emerald-600 hover:bg-emerald-700 text-white p-2 rounded-xl text-xs flex items-center justify-center cursor-pointer shadow-md shadow-emerald-500/20"
+            >
+              <Download className="w-4 h-4" />
+            </button>
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={expIncludeService}
+              onChange={(e) => setExpIncludeService(e.target.checked)}
+              className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 cursor-pointer"
+            />
+            <span>{t('Include unlinked Service Receipts (reconciles with Income Statement)')}</span>
+          </label>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="min-w-0 overflow-hidden rounded-xl border border-slate-200 p-3 bg-rose-50/50 flex flex-col justify-center">
+              <div className="text-[11px] uppercase tracking-wider font-semibold text-rose-700">
+                {t('Total Operating Expenses')}
+              </div>
+              <div className="text-base sm:text-lg font-bold text-rose-700 tabular-nums break-words mt-0.5">
+                {fmt(expenseReport.summary.totalAmount)}
+              </div>
+            </div>
+            <div className="min-w-0 overflow-hidden rounded-xl border border-slate-200 p-3 bg-amber-50/50 flex flex-col justify-center">
+              <div className="text-[11px] uppercase tracking-wider font-semibold text-amber-700">
+                {t('Direct Branch Expenses')}
+              </div>
+              <div className="text-base sm:text-lg font-bold text-amber-800 tabular-nums break-words mt-0.5">
+                {fmt(expenseReport.summary.directExpensesTotal)}
+              </div>
+            </div>
+            <ExpenseCategoryPieCard
+              byCategory={expenseReport.summary.byCategory}
+              totalAmount={expenseReport.summary.totalAmount}
+              className="sm:col-span-2"
+            />
+          </div>
+
+          {expViewMode === 'entries' && (
+            <>
+              {/* Mobile Entries */}
+              <div className="md:hidden border border-slate-200 rounded-xl divide-y divide-slate-200 overflow-hidden bg-white">
+                {expenseReport.entries.map((r) => (
+                  <div key={r.key} className="p-3.5 space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-xs font-bold text-slate-900">{r.no}</span>
+                          <span className="text-xs text-slate-500">{fmtDate(r.date)}</span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-700">
+                            {t(r.category)}
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-600 mt-1">
+                          {r.branchName} · {r.accountName}
+                        </div>
+                        {r.note && (
+                          <div className="text-xs text-slate-500 break-words mt-0.5">{r.note}</div>
+                        )}
+                      </div>
+                      <div className="font-bold text-sm text-rose-600 tabular-nums shrink-0">
+                        {fmt(r.amount)}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+                {expenseReport.entries.length === 0 && (
+                  <div className="p-8 text-center text-slate-400 text-sm">
+                    {t('No expenses found for the selected filters.')}
+                  </div>
+                )}
+              </div>
+
+              {/* Desktop Entries Table */}
+              <div className="hidden md:block overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-sm">
+                  <thead className="text-[11px] text-slate-500 uppercase bg-slate-50 border-b border-slate-200">
+                    <tr>
+                      <th className="text-left px-3 py-2.5">{t('No')}</th>
+                      <th className="text-left px-3 py-2.5">{t('Date')}</th>
+                      <th className="text-left px-3 py-2.5">{t('Branch')}</th>
+                      <th className="text-left px-3 py-2.5">{t('Category')}</th>
+                      <th className="text-left px-3 py-2.5">{t('Paid From')}</th>
+                      <th className="text-left px-3 py-2.5">{t('Note')}</th>
+                      <th className="text-right px-3 py-2.5">{t('Amount')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {expenseReport.entries.map((r) => (
+                      <tr key={r.key} className="hover:bg-slate-50/70">
+                        <td className="px-3 py-2.5 font-mono text-xs font-semibold text-slate-900 whitespace-nowrap">
+                          {r.no}
+                        </td>
+                        <td className="px-3 py-2.5 text-xs text-slate-500 whitespace-nowrap">
+                          {fmtDate(r.date)}
+                        </td>
+                        <td className="px-3 py-2.5 text-xs text-slate-700">{r.branchName}</td>
+                        <td className="px-3 py-2.5">
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700 whitespace-nowrap">
+                            {t(r.category)}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-xs text-slate-700">{r.accountName}</td>
+                        <td className="px-3 py-2.5 text-xs text-slate-500 max-w-xs truncate">
+                          {r.note || '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-bold text-rose-600 tabular-nums whitespace-nowrap">
+                          {fmt(r.amount)}
+                        </td>
+                      </tr>
+                    ))}
+                    {expenseReport.entries.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="p-8 text-center text-slate-400 text-sm">
+                          {t('No expenses found for the selected filters.')}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+
+          {expViewMode === 'category' && (
+            <div className="overflow-x-auto border border-slate-200 rounded-xl">
+              <table className="w-full text-sm">
+                <thead className="text-[11px] text-slate-500 uppercase bg-slate-50 border-b border-slate-200">
+                  <tr>
+                    <th className="text-left px-3 py-2.5">{t('Category')}</th>
+                    <th className="text-center px-3 py-2.5">{t('Entries')}</th>
+                    <th className="text-right px-3 py-2.5">{t('Share %')}</th>
+                    <th className="text-right px-3 py-2.5">{t('Total')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {expenseReport.summary.byCategory.map((c) => {
+                    const share =
+                      expenseReport.summary.totalAmount > 0
+                        ? ((c.totalAmount / expenseReport.summary.totalAmount) * 100).toFixed(1)
+                        : '0.0';
+                    return (
+                      <tr key={c.category} className="hover:bg-slate-50/70">
+                        <td className="px-3 py-2.5 font-medium text-slate-900">{t(c.category)}</td>
+                        <td className="text-center px-3 py-2.5 text-xs text-slate-600 tabular-nums">
+                          {c.entryCount}
+                        </td>
+                        <td className="text-right px-3 py-2.5 text-xs text-slate-500 tabular-nums">
+                          {share}%
+                        </td>
+                        <td className="text-right px-3 py-2.5 font-bold text-rose-600 tabular-nums">
+                          {fmt(c.totalAmount)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {expenseReport.summary.byCategory.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="p-8 text-center text-slate-400 text-sm">
+                        {t('No expenses found for the selected filters.')}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {expViewMode === 'branch' && (
+            <div className="overflow-x-auto border border-slate-200 rounded-xl">
+              <table className="w-full text-sm">
+                <thead className="text-[11px] text-slate-500 uppercase bg-slate-50 border-b border-slate-200">
+                  <tr>
+                    <th className="text-left px-3 py-2.5">{t('Branch')}</th>
+                    <th className="text-center px-3 py-2.5">{t('Entries')}</th>
+                    <th className="text-right px-3 py-2.5">{t('Share %')}</th>
+                    <th className="text-right px-3 py-2.5">{t('Total')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {expenseReport.summary.byBranch.map((b) => {
+                    const share =
+                      expenseReport.summary.totalAmount > 0
+                        ? ((b.totalAmount / expenseReport.summary.totalAmount) * 100).toFixed(1)
+                        : '0.0';
+                    return (
+                      <tr key={b.branchId} className="hover:bg-slate-50/70">
+                        <td className="px-3 py-2.5 font-medium text-slate-900">{b.branchName}</td>
+                        <td className="text-center px-3 py-2.5 text-xs text-slate-600 tabular-nums">
+                          {b.entryCount}
+                        </td>
+                        <td className="text-right px-3 py-2.5 text-xs text-slate-500 tabular-nums">
+                          {share}%
+                        </td>
+                        <td className="text-right px-3 py-2.5 font-bold text-rose-600 tabular-nums">
+                          {fmt(b.totalAmount)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {expenseReport.summary.byBranch.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="p-8 text-center text-slate-400 text-sm">
+                        {t('No expenses found for the selected filters.')}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 

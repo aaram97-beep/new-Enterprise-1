@@ -99,13 +99,13 @@ export const AlertsView: React.FC = () => {
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2 bg-slate-50 rounded-lg px-2.5 py-2 text-xs tabular-nums">
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-[10px] uppercase text-slate-400">{t('Qty')}</div>
-                      <div className="font-bold text-slate-900">{s.qty}</div>
+                      <div className="font-bold text-slate-900 break-words">{s.qty}</div>
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-[10px] uppercase text-slate-400">{t('Cost Value')}</div>
-                      <div className="font-semibold text-rose-600">{fmt(s.qty * s.cost)}</div>
+                      <div className="font-semibold text-rose-600 break-words">{fmt(s.qty * s.cost)}</div>
                     </div>
                   </div>
                 </div>

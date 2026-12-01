@@ -16,6 +16,7 @@ import { fmtWithCurrency } from '../../utils/currency';
 import { exportCSV } from '../../utils/exportImport';
 import { printHtml, prHead, prFoot } from '../../utils/printService';
 import { canActAsProvider, canActAsService } from '../../utils/accountRoles';
+import { computeOpexByCategory } from '../../utils/expenses';
 import { Download, Printer, Info } from 'lucide-react';
 
 export const AccountingView: React.FC = () => {
@@ -55,6 +56,7 @@ export const AccountingView: React.FC = () => {
 
   // 3. Income Statement
   const pnlRows = computePnL(db, accRange.from, accRange.end, effectivePnlBasis);
+  const opexByCategory = computeOpexByCategory(db, accRange.from, accRange.end);
 
   // 4. A/P Aging
   const apAgingRows = db.customers
@@ -134,6 +136,12 @@ export const AccountingView: React.FC = () => {
         <tr><td>Discounts given</td><td class="num">${fmt(pnlRows.discGiven)}</td></tr>
         <tr><td>Write-offs & loss</td><td class="num">${fmt(pnlRows.writeoffs)}</td></tr>
         <tr><td>Operating expenses</td><td class="num">${fmt(pnlRows.opex)}</td></tr>
+        ${opexByCategory
+          .map(
+            (c) =>
+              `<tr class="sub-detail"><td style="padding-left:24px;color:#64748b;font-size:11px;">• ${t(c.category)} (${c.entryCount})</td><td class="num" style="color:#64748b;font-size:11px;">${fmt(c.totalAmount)}</td></tr>`
+          )
+          .join('')}
         ${pnlRows.fxGain > 0.005 ? `<tr><td>Foreign exchange gain</td><td class="num">+ ${fmt(pnlRows.fxGain)}</td></tr>` : ''}
         ${pnlRows.fxLoss > 0.005 ? `<tr><td>Foreign exchange loss</td><td class="num">- ${fmt(pnlRows.fxLoss)}</td></tr>` : ''}
         <tr class="grand"><td>NET INCOME</td><td class="num">${canViewCost() ? fmt(pnlRows.netIncome) : db.settings.isBranchCompany ? '*** (Managed by Main Branch)' : '*** (Restricted)'}</td></tr>
@@ -188,7 +196,7 @@ export const AccountingView: React.FC = () => {
             {t('You do not have permission to view accounting statements. Please contact an administrator.')}
           </div>
         )}
-        <div className="flex items-center gap-2 text-xs text-slate-500 ml-auto">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 ml-auto">
           <label className="flex items-center gap-1">
             {t('From')}{' '}
             <input
@@ -393,6 +401,11 @@ export const AccountingView: React.FC = () => {
                   { line: 'Discounts given', amount: pnlRows.discGiven, ...(isDirectSale ? {} : { basis: effectivePnlBasis }) },
                   { line: 'Write-offs', amount: pnlRows.writeoffs, ...(isDirectSale ? {} : { basis: effectivePnlBasis }) },
                   { line: 'Operating expenses', amount: pnlRows.opex, ...(isDirectSale ? {} : { basis: effectivePnlBasis }) },
+                  ...opexByCategory.map((c) => ({
+                    line: `  - ${c.category}`,
+                    amount: c.totalAmount,
+                    ...(isDirectSale ? {} : { basis: effectivePnlBasis }),
+                  })),
                   { line: 'Foreign exchange gain', amount: pnlRows.fxGain, ...(isDirectSale ? {} : { basis: effectivePnlBasis }) },
                   { line: 'Foreign exchange loss', amount: pnlRows.fxLoss, ...(isDirectSale ? {} : { basis: effectivePnlBasis }) },
                   { line: 'NET INCOME', amount: canViewCost() ? pnlRows.netIncome : '***', ...(isDirectSale ? {} : { basis: effectivePnlBasis }) },
@@ -456,9 +469,19 @@ export const AccountingView: React.FC = () => {
                   <td className="text-right px-4 py-2.5 text-slate-600">- {fmt(pnlRows.writeoffs)}</td>
                 </tr>
                 <tr>
-                  <td className="px-4 py-2.5 text-slate-700">{t('Operating expenses')}</td>
-                  <td className="text-right px-4 py-2.5 text-slate-600">- {fmt(pnlRows.opex)}</td>
+                  <td className="px-4 py-2.5 text-slate-700 font-medium">{t('Operating expenses')}</td>
+                  <td className="text-right px-4 py-2.5 text-slate-700 font-medium">- {fmt(pnlRows.opex)}</td>
                 </tr>
+                {opexByCategory.map((c) => (
+                  <tr key={c.category} className="bg-slate-50/40">
+                    <td className="pl-8 pr-4 py-1.5 text-xs text-slate-500">
+                      • {t(c.category)} <span className="text-[11px] text-slate-400">({c.entryCount})</span>
+                    </td>
+                    <td className="text-right px-4 py-1.5 text-xs text-slate-500 tabular-nums">
+                      - {fmt(c.totalAmount)}
+                    </td>
+                  </tr>
+                ))}
                 {pnlRows.fxGain > 0.005 && (
                   <tr>
                     <td className="px-4 py-2.5 text-slate-700">{t('Foreign exchange gain')}</td>
@@ -526,13 +549,15 @@ export const AccountingView: React.FC = () => {
             </button>
           </div>
 
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
             {['0-30', '31-60', '61-90', '90+'].map((bk) => (
-              <div key={bk} className="rounded-xl border border-slate-200 p-3 bg-slate-50/50">
+              <div key={bk} className="min-w-0 rounded-xl border border-slate-200 p-3 bg-slate-50/50">
                 <div className="text-[11px] uppercase tracking-wider font-semibold text-slate-500 mb-0.5">
                   {bk} days
                 </div>
-                <div className="text-lg font-bold text-slate-900">{fmt(apAgingSum(bk))}</div>
+                <div className="text-base sm:text-lg font-bold text-slate-900 tabular-nums break-words">
+                  {fmt(apAgingSum(bk))}
+                </div>
               </div>
             ))}
           </div>
@@ -686,28 +711,28 @@ export const AccountingView: React.FC = () => {
             </button>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
-            <div className="rounded-xl border border-slate-200 p-3 bg-emerald-50/50">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="min-w-0 rounded-xl border border-slate-200 p-3 bg-emerald-50/50">
               <div className="text-[11px] uppercase tracking-wider font-semibold text-emerald-800 mb-0.5">
                 {t('Cash In')}
               </div>
-              <div className="text-xl font-bold text-emerald-700">
+              <div className="text-lg sm:text-xl font-bold text-emerald-700 tabular-nums break-words">
                 {fmt(cashflowResult.totals.in)}
               </div>
             </div>
-            <div className="rounded-xl border border-slate-200 p-3 bg-rose-50/50">
+            <div className="min-w-0 rounded-xl border border-slate-200 p-3 bg-rose-50/50">
               <div className="text-[11px] uppercase tracking-wider font-semibold text-rose-800 mb-0.5">
                 {t('Cash Out')}
               </div>
-              <div className="text-xl font-bold text-rose-600">
+              <div className="text-lg sm:text-xl font-bold text-rose-600 tabular-nums break-words">
                 {fmt(cashflowResult.totals.out)}
               </div>
             </div>
-            <div className="rounded-xl border border-slate-200 p-3 bg-slate-50">
+            <div className="min-w-0 rounded-xl border border-slate-200 p-3 bg-slate-50">
               <div className="text-[11px] uppercase tracking-wider font-semibold text-slate-600 mb-0.5">
                 Net
               </div>
-              <div className="text-xl font-bold text-slate-900">
+              <div className="text-lg sm:text-xl font-bold text-slate-900 tabular-nums break-words">
                 {fmt(cashflowResult.totals.net)}
               </div>
             </div>

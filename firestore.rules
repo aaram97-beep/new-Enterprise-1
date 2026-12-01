@@ -139,7 +139,7 @@ service cloud.firestore {
           'expiryWarnDays', 'logo', 'lang', 'features',
           'trackBatchExpiry', 'lotExpiryMode', 'showInOtherBranchStatus',
           'moneyDecimals', 'theme', 'isBranchCompany', 'directSaleMode',
-          'workspaceInitialized', 'createdAt', 'updatedAt'
+          'showCustomerListDropdowns', 'expenseCategories', 'workspaceInitialized', 'createdAt', 'updatedAt'
         ]) &&
         isValidStr(data.companyName, 160) &&
         isValidStr(data.address, 300) &&
@@ -157,6 +157,8 @@ service cloud.firestore {
         (!('theme' in data) || data.theme in ['light', 'dark']) &&
         (!('isBranchCompany' in data) || data.isBranchCompany is bool) &&
         (!('directSaleMode' in data) || data.directSaleMode is bool) &&
+        (!('showCustomerListDropdowns' in data) || data.showCustomerListDropdowns is bool) &&
+        (!('expenseCategories' in data) || (isValidList(data.expenseCategories, 60) && (data.expenseCategories.size() == 0 || data.expenseCategories[0] is string))) &&
         (!('workspaceInitialized' in data) || data.workspaceInitialized is bool) &&
         hasTimestamps(data);
     }
@@ -498,10 +500,11 @@ service cloud.firestore {
 
     function isValidExpense(data, id) {
       return data.keys().hasAll(['id', 'no', 'date', 'category', 'accountId', 'amount', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'no', 'date', 'category', 'accountId', 'amount', 'note', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'no', 'date', 'branchId', 'category', 'accountId', 'amount', 'note', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) && data.id == id &&
         isValidStr(data.no, 64) &&
         isValidStr(data.date, 32) &&
+        (!('branchId' in data) || isValidId(data.branchId)) &&
         isValidStr(data.category, 120) &&
         isValidId(data.accountId) &&
         isValidNum(data.amount) &&
@@ -605,7 +608,7 @@ service cloud.firestore {
 
     // 5. Financial Accounts
     match /accounts/{accountId} {
-      allow get, list: if isAdmin() || hasPerm('ledger') || hasPerm('sales') || hasPerm('purchasing') || hasPerm('checks') || hasPerm('reports');
+      allow get, list: if isAdmin() || hasPerm('expenses') || hasPerm('ledger') || hasPerm('sales') || hasPerm('purchasing') || hasPerm('checks') || hasPerm('reports');
       allow create: if isValidId(accountId) &&
         (isAdmin() || hasPerm('ledger') || hasPerm('edit_money')) &&
         isValidAccount(incoming(), accountId) &&
@@ -986,16 +989,29 @@ service cloud.firestore {
 
     // 22. Operating Expenses
     match /expenses/{expenseId} {
-      allow get, list: if isAdmin() || hasPerm('ledger') || hasPerm('reports');
+      allow get, list: if isAdmin() || hasPerm('expenses') || hasPerm('ledger') || hasPerm('reports');
       allow create: if isValidId(expenseId) &&
         isValidExpense(incoming(), expenseId) &&
         isCreateTimestampValid() &&
-        (isAdmin() || hasPerm('ledger') || hasPerm('edit_expenses'));
+        (
+          isAdmin() ||
+          ((hasPerm('expenses') || hasPerm('ledger') || hasPerm('edit_expenses')) && ('branchId' in incoming()) && inBranch(incoming().branchId))
+        );
       allow update: if isValidId(expenseId) &&
         isValidExpense(incoming(), expenseId) &&
         isUpdateMetaValid(expenseId) &&
-        (isAdmin() || hasPerm('edit_expenses'));
-      allow delete: if isValidId(expenseId) && (isAdmin() || hasPerm('delete_expenses'));
+        (
+          isAdmin() ||
+          (
+            hasPerm('edit_expenses') &&
+            (!('branchId' in existing()) || inBranch(existing().branchId)) &&
+            (!('branchId' in incoming()) || inBranch(incoming().branchId))
+          )
+        );
+      allow delete: if isValidId(expenseId) && (
+        isAdmin() ||
+        (hasPerm('delete_expenses') && (!('branchId' in existing()) || inBranch(existing().branchId)))
+      );
     }
 
     // 23. System Audit Log (append-only)

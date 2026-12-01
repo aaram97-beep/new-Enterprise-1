@@ -435,34 +435,34 @@ export const BuyingGoodsView: React.FC<BuyingGoodsViewProps> = ({
                     {p.lines.map((l) => `${itemName(l.itemId)} ×${l.qty}`).join(', ')}
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 bg-slate-50 rounded-lg px-2.5 py-2 text-xs tabular-nums">
-                    <div>
+                  <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2 bg-slate-50 rounded-lg px-2.5 py-2 text-xs tabular-nums">
+                    <div className="min-w-0">
                       <div className="text-[10px] uppercase text-slate-400">{t('Total')}</div>
-                      <div className="font-semibold text-slate-900">
+                      <div className="font-semibold text-slate-900 break-words">
                         {canViewCost() ? (isFx ? fmtWithCurrency(fTotal, cur) : fmt(total)) : '***'}
                       </div>
                       {isFx && canViewCost() && (
-                        <div className="text-[10px] text-slate-500">
+                        <div className="text-[10px] text-slate-500 break-words">
                           = {fmtWithCurrency(total, baseCurrency)}
                         </div>
                       )}
                       {landed.serviceBaseTotal > 0.005 && canViewCost() && (
-                        <div className="text-[10px] text-teal-700 font-medium">
+                        <div className="text-[10px] text-teal-700 font-medium break-words">
                           {t('Landed')}: {fmtWithCurrency(landed.landedTotal, baseCurrency)}
                         </div>
                       )}
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-[10px] uppercase text-slate-400">{t('Balance')}</div>
                       <div
-                        className={`font-semibold ${
+                        className={`font-semibold break-words ${
                           (isFx ? fBal : bal) > 0.005 ? 'text-amber-600' : 'text-slate-500'
                         }`}
                       >
                         {canViewCost() ? (isFx ? fmtWithCurrency(fBal, cur) : fmt(bal)) : '***'}
                       </div>
                       {isFx && canViewCost() && (
-                        <div className="text-[10px] text-slate-500">
+                        <div className="text-[10px] text-slate-500 break-words">
                           = {fmtWithCurrency(bal, baseCurrency)}
                         </div>
                       )}
@@ -739,27 +739,27 @@ export const BuyingGoodsView: React.FC<BuyingGoodsViewProps> = ({
                     {(srv.lines || []).map((l) => `${l.description || t('Service')}: ${fmtWithCurrency(l.amount, cur)}`).join(', ')}
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 bg-slate-50 rounded-lg px-2.5 py-2 text-xs tabular-nums">
-                    <div>
+                  <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2 bg-slate-50 rounded-lg px-2.5 py-2 text-xs tabular-nums">
+                    <div className="min-w-0">
                       <div className="text-[10px] uppercase text-slate-400">{t('Total')}</div>
-                      <div className="font-semibold text-slate-900">
+                      <div className="font-semibold text-slate-900 break-words">
                         {canViewCost() ? (isFx ? fmtWithCurrency(fTotal, cur) : fmt(total)) : '***'}
                       </div>
                       {isFx && canViewCost() && (
-                        <div className="text-[10px] text-slate-500">= {fmtWithCurrency(total, baseCurrency)}</div>
+                        <div className="text-[10px] text-slate-500 break-words">= {fmtWithCurrency(total, baseCurrency)}</div>
                       )}
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-[10px] uppercase text-slate-400">{t('Balance')}</div>
                       <div
-                        className={`font-semibold ${
+                        className={`font-semibold break-words ${
                           (isFx ? fBal : bal) > 0.005 ? 'text-amber-600' : 'text-slate-500'
                         }`}
                       >
                         {canViewCost() ? (isFx ? fmtWithCurrency(fBal, cur) : fmt(bal)) : '***'}
                       </div>
                       {isFx && canViewCost() && (
-                        <div className="text-[10px] text-slate-500">= {fmtWithCurrency(bal, baseCurrency)}</div>
+                        <div className="text-[10px] text-slate-500 break-words">= {fmtWithCurrency(bal, baseCurrency)}</div>
                       )}
                     </div>
                   </div>

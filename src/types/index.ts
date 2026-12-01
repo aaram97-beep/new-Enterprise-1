@@ -18,6 +18,8 @@ export interface Settings {
   theme?: 'light' | 'dark';
   isBranchCompany?: boolean;
   directSaleMode?: boolean;
+  showCustomerListDropdowns?: boolean;
+  expenseCategories?: string[];
   workspaceInitialized?: boolean;
 }
 
@@ -40,6 +42,7 @@ export interface UserPermissions {
   disposals?: boolean;
   customers?: boolean;
   ledger?: boolean;
+  expenses?: boolean;
   reports?: boolean;
   data?: boolean;
   settings?: boolean;
@@ -77,6 +80,8 @@ export interface UserPermissions {
 
   // Granular Report Type Permissions
   report_aging?: boolean;
+  report_discounts?: boolean;
+  report_expenses?: boolean;
   report_valuation?: boolean;
   report_itemcard?: boolean;
   report_movement?: boolean;
@@ -490,6 +495,7 @@ export interface Expense {
   id: string;
   no: string;
   date: string;
+  branchId?: string;
   category: string;
   accountId: string;
   amount: number;

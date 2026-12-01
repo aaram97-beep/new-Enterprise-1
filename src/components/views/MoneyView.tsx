@@ -3,14 +3,17 @@ import { useIMS } from '../../context/IMSContext';
 import { fmt, fmtDate, r2, addDays, todayStr } from '../../utils/formatters';
 import { accBalance } from '../../utils/calculations';
 import { exportCSV } from '../../utils/exportImport';
-import { Plus, Download, ArrowRightLeft } from 'lucide-react';
-import type { MoneyAccount } from '../../types';
+import { printDocument } from '../../utils/printService';
+import { computeExpensesReport, resolveExpenseCategories } from '../../utils/expenses';
+import { Plus, Download, ArrowRightLeft, Printer } from 'lucide-react';
+import type { Expense, MoneyAccount } from '../../types';
 
 interface MoneyViewProps {
   onNewAccount: () => void;
   onEditAccount: (acc: MoneyAccount) => void;
   onNewMove: () => void;
   onNewExpense: () => void;
+  onEditExpense: (exp: Expense) => void;
 }
 
 export const MoneyView: React.FC<MoneyViewProps> = ({
@@ -18,6 +21,7 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
   onEditAccount,
   onNewMove,
   onNewExpense,
+  onEditExpense,
 }) => {
   const {
     db,
@@ -38,6 +42,8 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
   const canUseChecks = canAccess('checks');
   const [tab, setTab] = useState<'accounts' | 'transfers' | 'expenses' | 'history'>('accounts');
   const [expenseFilter, setExpenseFilter] = useState('');
+  const [expenseBranchFilter, setExpenseBranchFilter] = useState('0');
+  const [expenseSearch, setExpenseSearch] = useState('');
   const [ledgerAccountFilter, setLedgerAccountFilter] = useState('');
   const today = todayStr();
 
@@ -183,16 +189,35 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
     );
   };
 
+  const allowedBranchIds =
+    sessionUser && sessionUser.role !== 'admin' ? sessionUser.branchIds || [] : null;
+
+  const expenseCategoryOptions = Array.from(
+    new Set([
+      ...resolveExpenseCategories(db.settings),
+      ...db.expenses.map((x) => (x.category || '').trim()).filter(Boolean),
+    ])
+  );
+
+  const moneyExpenseReport = computeExpensesReport(db, {
+    branchId: expenseBranchFilter,
+    allowedBranchIds,
+    category: expenseFilter,
+    search: expenseSearch,
+    includeUnlinkedServiceReceipts: false,
+  });
+
   const handleExportExpenses = () => {
     exportCSV(
       'expenses',
-      db.expenses.map((e) => ({
-        no: e.no,
-        date: e.date,
-        category: e.category,
-        account: accountName(e.accountId),
-        amount: e.amount,
-        note: e.note,
+      moneyExpenseReport.entries.map((r) => ({
+        no: r.no,
+        date: r.date,
+        branch: r.branchName,
+        category: r.category,
+        account: r.accountName,
+        amount: r.amount,
+        note: r.note,
       }))
     );
   };
@@ -257,23 +282,29 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
         <div className="space-y-4">
           {/* Collection stats cards */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 shadow-2xs">
+            <div className="min-w-0 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 shadow-2xs">
               <div className="text-[11px] uppercase tracking-wider font-semibold text-emerald-800 mb-1">
                 {t('Collected today')}
               </div>
-              <div className="text-2xl font-bold text-emerald-700">{maskWorth(collectedStats.today)}</div>
+              <div className="text-xl sm:text-2xl font-bold text-emerald-700 tabular-nums break-words">
+                {maskWorth(collectedStats.today)}
+              </div>
             </div>
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
+            <div className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
               <div className="text-[11px] uppercase tracking-wider font-semibold text-slate-500 mb-1">
                 {t('Collected this week')}
               </div>
-              <div className="text-2xl font-bold text-slate-800">{maskWorth(collectedStats.week)}</div>
+              <div className="text-xl sm:text-2xl font-bold text-slate-800 tabular-nums break-words">
+                {maskWorth(collectedStats.week)}
+              </div>
             </div>
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
+            <div className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
               <div className="text-[11px] uppercase tracking-wider font-semibold text-slate-500 mb-1">
                 {t('Collected this month')}
               </div>
-              <div className="text-2xl font-bold text-slate-800">{maskWorth(collectedStats.month)}</div>
+              <div className="text-xl sm:text-2xl font-bold text-slate-800 tabular-nums break-words">
+                {maskWorth(collectedStats.month)}
+              </div>
             </div>
           </div>
 
@@ -559,14 +590,35 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
       {tab === 'expenses' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="font-bold text-base md:text-lg text-slate-900 flex-1">{t('Expenses')}</h2>
+            <h2 className="font-bold text-base md:text-lg text-slate-900 flex-1 min-w-[120px]">{t('Expenses')}</h2>
+            <input
+              type="text"
+              value={expenseSearch}
+              onChange={(e) => setExpenseSearch(e.target.value)}
+              placeholder={t('Search expense no / note / category...')}
+              className="border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs bg-white w-full sm:w-48"
+            />
             <select
+              aria-label={t('Branch')}
+              value={expenseBranchFilter}
+              onChange={(e) => setExpenseBranchFilter(e.target.value)}
+              className="border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs bg-white cursor-pointer"
+            >
+              <option value="0">{t('All branches')}</option>
+              {myBranches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label={t('Expense Type')}
               value={expenseFilter}
               onChange={(e) => setExpenseFilter(e.target.value)}
               className="border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs bg-white cursor-pointer"
             >
               <option value="">{t('All categories')}</option>
-              {Array.from(new Set(db.expenses.map((x) => x.category))).map((c) => (
+              {expenseCategoryOptions.map((c) => (
                 <option key={c} value={c}>
                   {t(c)}
                 </option>
@@ -593,40 +645,57 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
           <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs overflow-hidden">
             {/* Mobile Expenses List */}
             <div className="md:hidden divide-y divide-slate-200">
-              {db.expenses
-                .filter((x) => !expenseFilter || x.category === expenseFilter)
-                .slice()
-                .reverse()
-                .map((e) => (
-                  <div key={e.id} className="p-3.5 space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono text-xs font-bold text-slate-900">{e.no}</span>
-                          <span className="text-xs text-slate-500">{fmtDate(e.date)}</span>
-                        </div>
-                        <div className="font-semibold text-sm text-slate-900 mt-0.5">{t(e.category)}</div>
-                        <div className="text-xs text-slate-500">{accountName(e.accountId)}</div>
-                        {e.note && <div className="text-[11px] text-slate-400 italic mt-0.5">{e.note}</div>}
+              {moneyExpenseReport.entries.map((r) => (
+                <div key={r.key} className="p-3.5 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono text-xs font-bold text-slate-900">{r.no}</span>
+                        <span className="text-xs text-slate-500">{fmtDate(r.date)}</span>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-700">
+                          {r.branchName}
+                        </span>
                       </div>
-                      <div className="font-bold text-sm text-rose-600 tabular-nums shrink-0">
-                        {fmt(e.amount)}
-                      </div>
+                      <div className="font-semibold text-sm text-slate-900 mt-0.5">{t(r.category)}</div>
+                      <div className="text-xs text-slate-500">{r.accountName}</div>
+                      {r.note && <div className="text-[11px] text-slate-400 italic mt-0.5">{r.note}</div>}
                     </div>
-                    {canDelete('expenses') && (
-                      <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100 text-xs">
+                    <div className="font-bold text-sm text-rose-600 tabular-nums shrink-0">
+                      {fmt(r.amount)}
+                    </div>
+                  </div>
+                  {r.rawExpense && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => printDocument('expense', r.rawExpense, db)}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 font-semibold cursor-pointer"
+                      >
+                        {t('Print')}
+                      </button>
+                      {canEdit('expenses') && (
                         <button
                           type="button"
-                          onClick={() => deleteExpense(e)}
+                          onClick={() => onEditExpense(r.rawExpense!)}
+                          className="px-2.5 py-1.5 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 font-semibold cursor-pointer"
+                        >
+                          {t('Edit')}
+                        </button>
+                      )}
+                      {canDelete('expenses') && (
+                        <button
+                          type="button"
+                          onClick={() => deleteExpense(r.rawExpense!)}
                           className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold cursor-pointer"
                         >
                           {t('Del')}
                         </button>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              {db.expenses.length === 0 && (
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+              {moneyExpenseReport.entries.length === 0 && (
                 <div className="p-8 text-center text-slate-400 text-sm">
                   {t('No expenses recorded yet.')}
                 </div>
@@ -639,7 +708,8 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
                   <tr>
                     <th className="text-left px-4 py-2.5">{t('No')}</th>
                     <th className="text-left px-3 py-2.5">{t('Date')}</th>
-                    <th className="text-left px-3 py-2.5">{t('Category')}</th>
+                    <th className="text-left px-3 py-2.5">{t('Branch')}</th>
+                    <th className="text-left px-3 py-2.5">{t('Expense Type')}</th>
                     <th className="text-left px-3 py-2.5">{t('Account')}</th>
                     <th className="text-center px-3 py-2.5">{t('Amount')}</th>
                     <th className="text-left px-3 py-2.5">{t('Note')}</th>
@@ -647,36 +717,52 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {db.expenses
-                    .filter((x) => !expenseFilter || x.category === expenseFilter)
-                    .slice()
-                    .reverse()
-                    .map((e) => (
-                      <tr key={e.id} className="hover:bg-slate-50/70">
-                        <td className="px-4 py-2.5 font-mono text-xs font-semibold">{e.no}</td>
-                        <td className="px-3 py-2.5 text-xs text-slate-500">{fmtDate(e.date)}</td>
-                        <td className="px-3 py-2.5 font-medium text-slate-800">{t(e.category)}</td>
-                        <td className="px-3 py-2.5 text-xs text-slate-600">
-                          {accountName(e.accountId)}
-                        </td>
-                        <td className="text-center py-2.5 font-bold text-rose-600">{fmt(e.amount)}</td>
-                        <td className="px-3 py-2.5 text-xs text-slate-500">{e.note || '—'}</td>
-                        <td className="px-4 py-2.5 text-right">
-                          {canDelete('expenses') && (
+                  {moneyExpenseReport.entries.map((r) => (
+                    <tr key={r.key} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-2.5 font-mono text-xs font-semibold">{r.no}</td>
+                      <td className="px-3 py-2.5 text-xs text-slate-500">{fmtDate(r.date)}</td>
+                      <td className="px-3 py-2.5 text-xs text-slate-700">{r.branchName}</td>
+                      <td className="px-3 py-2.5 font-medium text-slate-800">{t(r.category)}</td>
+                      <td className="px-3 py-2.5 text-xs text-slate-600">{r.accountName}</td>
+                      <td className="text-center py-2.5 font-bold text-rose-600 tabular-nums">{fmt(r.amount)}</td>
+                      <td className="px-3 py-2.5 text-xs text-slate-500">{r.note || '—'}</td>
+                      <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                        {r.rawExpense && (
+                          <div className="inline-flex items-center gap-2.5">
                             <button
                               type="button"
-                              onClick={() => deleteExpense(e)}
-                              className="text-rose-600 hover:text-rose-800 font-semibold text-xs hover:underline cursor-pointer"
+                              onClick={() => printDocument('expense', r.rawExpense, db)}
+                              title={t('Print')}
+                              className="text-slate-500 hover:text-slate-900 cursor-pointer"
                             >
-                              {t('Del')}
+                              <Printer className="w-4 h-4" />
                             </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  {db.expenses.length === 0 && (
+                            {canEdit('expenses') && (
+                              <button
+                                type="button"
+                                onClick={() => onEditExpense(r.rawExpense!)}
+                                className="text-blue-600 hover:text-blue-800 font-semibold text-xs hover:underline cursor-pointer"
+                              >
+                                {t('Edit')}
+                              </button>
+                            )}
+                            {canDelete('expenses') && (
+                              <button
+                                type="button"
+                                onClick={() => deleteExpense(r.rawExpense!)}
+                                className="text-rose-600 hover:text-rose-800 font-semibold text-xs hover:underline cursor-pointer"
+                              >
+                                {t('Del')}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                  {moneyExpenseReport.entries.length === 0 && (
                     <tr>
-                      <td colSpan={7} className="p-8 text-center text-slate-400 text-sm">
+                      <td colSpan={8} className="p-8 text-center text-slate-400 text-sm">
                         {t('No expenses recorded yet.')}
                       </td>
                     </tr>

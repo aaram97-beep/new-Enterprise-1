@@ -143,19 +143,19 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </span>
               </div>
 
-              <div className="grid grid-cols-5 gap-2 bg-slate-50 rounded-lg px-2.5 py-2 text-xs tabular-nums">
-                <div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 bg-slate-50 rounded-lg px-2.5 py-2 text-xs tabular-nums">
+                <div className="min-w-0">
                   <div className="text-[10px] uppercase text-slate-400">{t('Cost')}</div>
-                  <div className="font-mono text-slate-600">{maskCost(unitCost)}</div>
+                  <div className="font-mono text-slate-600 break-words">{maskCost(unitCost)}</div>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="text-[10px] uppercase text-slate-400">{t('Price')}</div>
-                  <div className="font-semibold text-slate-900">{fmt(i.price)}</div>
+                  <div className="font-semibold text-slate-900 break-words">{fmt(i.price)}</div>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="text-[10px] uppercase text-slate-400">{t('Unit Profit')}</div>
                   <div
-                    className={`font-semibold ${
+                    className={`font-semibold break-words ${
                       canViewCost()
                         ? unitProfit >= 0
                           ? 'text-emerald-700'
@@ -166,15 +166,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     {canViewCost() ? `${fmt(unitProfit)} (${marginPct}%)` : '***'}
                   </div>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="text-[10px] uppercase text-slate-400">{t('Total')}</div>
-                  <div className="font-bold text-slate-900">{stockOf(i.id, null)}</div>
+                  <div className="font-bold text-slate-900 break-words">{stockOf(i.id, null)}</div>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="text-[10px] uppercase text-slate-400">
                     {branchId === 'all' ? t('All Branches') : t('This Branch')}
                   </div>
-                  <div className="font-semibold text-slate-700">{stockOf(i.id, branchId)}</div>
+                  <div className="font-semibold text-slate-700 break-words">{stockOf(i.id, branchId)}</div>
                 </div>
               </div>
 

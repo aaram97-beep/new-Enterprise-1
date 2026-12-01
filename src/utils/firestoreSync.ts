@@ -164,6 +164,22 @@ export function sanitizeSettingsForFirestore(raw: Settings | Record<string, unkn
   if (typeof base.showInOtherBranchStatus === 'boolean') {
     out.showInOtherBranchStatus = base.showInOtherBranchStatus;
   }
+  if (typeof base.showCustomerListDropdowns === 'boolean') {
+    out.showCustomerListDropdowns = base.showCustomerListDropdowns;
+  }
+  if (Array.isArray(base.expenseCategories)) {
+    const cats: string[] = [];
+    const seen = new Set<string>();
+    for (const rawCat of base.expenseCategories) {
+      const clean = String(rawCat ?? '').trim().slice(0, 80);
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        cats.push(clean);
+        if (cats.length >= 60) break;
+      }
+    }
+    out.expenseCategories = cats;
+  }
   if (base.moneyDecimals !== undefined) {
     const md = Math.trunc(Number(base.moneyDecimals));
     out.moneyDecimals = Math.min(4, Math.max(0, Number.isFinite(md) ? md : 2));
@@ -432,6 +448,19 @@ export function sanitizeRecordForFirestore(
         receivedDate: String(cleaned.receivedDate ?? '').slice(0, 32),
         dueDate: String(cleaned.dueDate ?? '').slice(0, 32),
       };
+    case 'expenses': {
+      const out: Record<string, unknown> = {
+        id: safeId,
+        no: String(cleaned.no ?? '').slice(0, 64),
+        date: String(cleaned.date ?? '').slice(0, 32),
+        branchId: sanitizeValidId(cleaned.branchId || defaultBranchId, defaultBranchId),
+        category: String(cleaned.category ?? 'Other').trim().slice(0, 120) || 'Other',
+        accountId: sanitizeValidId(cleaned.accountId, 'acc'),
+        amount: Number(cleaned.amount) || 0,
+      };
+      if (cleaned.note !== undefined) out.note = String(cleaned.note ?? '').slice(0, 1000);
+      return out;
+    }
     case 'audit':
       return {
         id: safeId,
@@ -958,7 +987,7 @@ export async function loadCompanyDataForUser(
       }
       return counterMap;
     })(),
-    fetchGlobalCollection('accounts', hasAnyPerm('ledger', 'sales', 'purchasing', 'checks', 'reports'), knownDocIds),
+    fetchGlobalCollection('accounts', hasAnyPerm('ledger', 'expenses', 'sales', 'purchasing', 'checks', 'reports'), knownDocIds),
     fetchGlobalCollection('customers', hasAnyPerm('customers', 'sales', 'purchasing', 'ledger', 'barter', 'checks', 'reports'), knownDocIds),
     fetchGlobalCollection('items', hasAnyPerm('inventory', 'sales', 'purchasing', 'transfers', 'disposals', 'barter', 'reports'), knownDocIds),
     fetchBranchScopedCollection('stocks', hasAnyPerm('inventory', 'sales', 'purchasing', 'transfers', 'disposals', 'barter', 'reports'), isAdmin, branchIds, knownDocIds),
@@ -976,7 +1005,7 @@ export async function loadCompanyDataForUser(
     fetchBranchScopedCollection('barters', hasAnyPerm('barter', 'reports'), isAdmin, branchIds, knownDocIds),
     fetchBranchScopedCollection('adjusts', hasAnyPerm('inventory', 'adjust_inventory', 'reports'), isAdmin, branchIds, knownDocIds),
     fetchGlobalCollection('moneyMoves', hasAnyPerm('ledger', 'reports'), knownDocIds),
-    fetchGlobalCollection('expenses', hasAnyPerm('ledger', 'reports'), knownDocIds),
+    fetchGlobalCollection('expenses', hasAnyPerm('ledger', 'expenses', 'reports'), knownDocIds),
     fetchGlobalCollection('audit', canAudit, knownDocIds),
   ]);
 

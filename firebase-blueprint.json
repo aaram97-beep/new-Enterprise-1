@@ -21,6 +21,8 @@
         "theme": { "type": "string", "enum": ["light", "dark"] },
         "isBranchCompany": { "type": "boolean" },
         "directSaleMode": { "type": "boolean" },
+        "showCustomerListDropdowns": { "type": "boolean" },
+        "expenseCategories": { "type": "array", "items": { "type": "string" } },
         "workspaceInitialized": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -454,6 +456,7 @@
         "id": { "type": "string" },
         "no": { "type": "string" },
         "date": { "type": "string" },
+        "branchId": { "type": "string" },
         "category": { "type": "string" },
         "accountId": { "type": "string" },
         "amount": { "type": "number" },

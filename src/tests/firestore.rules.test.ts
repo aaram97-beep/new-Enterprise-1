@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  sanitizeSettingsForFirestore,
   sanitizeUserForFirestore,
   sanitizeRecordForFirestore,
   computeFirestoreDiffOps,
@@ -158,6 +159,12 @@ test('internal email auth mapping, soft-delete blocking, and RBAC + branch-scopi
   const srvProps = blueprint.entities?.ServiceReceipt?.properties || {};
   assert.deepEqual(srvProps.allocationMethod?.enum, ['value', 'qty']);
   assert.equal(srvProps.intakeIds?.type, 'array');
+
+  // Settings showCustomerListDropdowns schema + rules checks
+  const settingsProps = blueprint.entities?.Settings?.properties || {};
+  assert.equal(settingsProps.showCustomerListDropdowns?.type, 'boolean');
+  assert.match(rulesText, /'showCustomerListDropdowns'/);
+  assert.match(rulesText, /data\.showCustomerListDropdowns is bool/);
 });
 
 test('computeFirestoreDiffOps emits minimal incremental batch ops, soft-deletes users cleanly, and strips pass', () => {
@@ -305,4 +312,23 @@ test('computeFirestoreDiffOps emits minimal incremental batch ops, soft-deletes 
   });
   assert.equal(stkClean.arrivalId, 'arr_1');
   assert.equal(stkClean.intakeId, 'int_base_1');
+
+  // Verify Settings sanitization preserves showCustomerListDropdowns boolean and strips non-booleans
+  const settingsHidden = sanitizeSettingsForFirestore({
+    ...prevDb.settings,
+    showCustomerListDropdowns: false,
+  });
+  assert.equal(settingsHidden.showCustomerListDropdowns, false);
+
+  const settingsShown = sanitizeSettingsForFirestore({
+    ...prevDb.settings,
+    showCustomerListDropdowns: true,
+  });
+  assert.equal(settingsShown.showCustomerListDropdowns, true);
+
+  const settingsInvalid = sanitizeSettingsForFirestore({
+    ...prevDb.settings,
+    showCustomerListDropdowns: 'invalid' as unknown as boolean,
+  });
+  assert.equal('showCustomerListDropdowns' in settingsInvalid, false);
 });

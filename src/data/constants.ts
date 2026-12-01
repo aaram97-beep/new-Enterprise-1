@@ -39,6 +39,7 @@ export const NAVS: NavItemDef[] = [
   { id: 'intake', label: 'Purchases', ar: 'المشتريات والاستلام', icon: '📦', perm: 'purchasing', feat: 'purchasing' },
   { id: 'paybook', label: 'Payment Book', ar: 'دفتر السداد والقبض', icon: '📖', perm: 'ledger', feat: 'paybook' },
   { id: 'money', label: 'Banks & Cash', ar: 'المصارف والخزائن', icon: '💰', perm: 'ledger', feat: 'money' },
+  { id: 'expenses', label: 'Expenses', ar: 'المصروفات', icon: '💸', perm: 'expenses', feat: 'expenses' },
   { id: 'barter', label: 'Barter', ar: 'المقايضة وتبادل الأصناف', icon: '🔄', perm: 'barter', feat: 'barter' },
   { id: 'checks', label: 'Checks', ar: 'الشيكات', icon: '📑', perm: 'checks', feat: 'checks' },
   { id: 'inventory', label: 'Inventory', ar: 'المخزون والأصناف', icon: '🏷️', perm: 'inventory', feat: 'inventory' },
@@ -59,6 +60,7 @@ export const FEATURE_KEYS = [
   { k: 'purchasing', label: 'Purchases   receipts & arrivals' },
   { k: 'paybook', label: 'Payment Book' },
   { k: 'money', label: 'Banks & Cash   accounts, transfers, expenses' },
+  { k: 'expenses', label: 'Expenses   branch operating expenses' },
   { k: 'ledger', label: 'Customer & provider ledgers' },
   { k: 'barter', label: 'Barter exchanges' },
   { k: 'checks', label: 'Checks' },
@@ -76,7 +78,18 @@ export const ACCOUNT_TYPES = [
   { k: 'cheques', label: 'Cheques in Hand' },
 ];
 
-export const EXPENSE_CATS = ['Rent', 'Salaries', 'Transport', 'Utilities', 'Bank fees', 'Maintenance', 'Other'];
+export const EXPENSE_CATS = [
+  'Office Expenses',
+  'Employees Salaries',
+  'Rent',
+  'Electricity & Utilities',
+  'Transportation',
+  'Food & Hospitality',
+  'Office Maintenance',
+  'Internet & Telecom',
+  'Bank Fees',
+  'Other',
+];
 
 export const PERM_KEYS = [
   { k: 'sales', label: 'Sales   Invoices   Deliveries   Returns' },
@@ -88,6 +101,7 @@ export const PERM_KEYS = [
   { k: 'disposals', label: 'Disposals & write-offs' },
   { k: 'customers', label: 'Customers & providers' },
   { k: 'ledger', label: 'Ledgers   Payment Book' },
+  { k: 'expenses', label: 'Expenses   branch operating expenses' },
   { k: 'reports', label: 'Reports & analytics' },
   { k: 'data', label: 'Import / export / backup' },
   { k: 'settings', label: 'Settings' },
@@ -340,11 +354,12 @@ export const blankMoneyMove = (): MoneyMove => ({
   status: 'done',
 });
 
-export const blankExpense = (): Expense => ({
+export const blankExpense = (branchId = ''): Expense => ({
   id: '',
   no: '',
   date: todayStr(),
-  category: 'Rent',
+  branchId,
+  category: EXPENSE_CATS[0],
   accountId: '',
   amount: 0,
   note: '',

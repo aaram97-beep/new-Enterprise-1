@@ -1,5 +1,5 @@
 import type { DatabaseSchema, Invoice } from '../types';
-import { defaultAllFeatures } from './constants';
+import { defaultAllFeatures, EXPENSE_CATS } from './constants';
 import { addDays, todayStr, r2, uid } from '../utils/formatters';
 import { simulateStock } from '../utils/stockSimulation';
 
@@ -18,6 +18,8 @@ export function emptyData(): DatabaseSchema {
       trackBatchExpiry: true,
       lotExpiryMode: 'both',
       showInOtherBranchStatus: true,
+      showCustomerListDropdowns: true,
+      expenseCategories: [...EXPENSE_CATS],
       moneyDecimals: 2,
       isBranchCompany: false,
     },
@@ -79,6 +81,8 @@ export function seedData(): DatabaseSchema {
       trackBatchExpiry: true,
       lotExpiryMode: 'both',
       showInOtherBranchStatus: true,
+      showCustomerListDropdowns: true,
+      expenseCategories: [...EXPENSE_CATS],
       moneyDecimals: 2,
       isBranchCompany: false,
     },

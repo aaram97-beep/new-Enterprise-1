@@ -44,6 +44,8 @@ export const EDIT_PERM_KEYS: PermItem[] = [
 
 export const REPORT_PERM_KEYS: PermItem[] = [
   { k: 'report_aging', label: 'A/R Customer Aging Report', ar: 'تقرير أعمار الديون والذمم المدينة', desc: 'Aging buckets for customer balances' },
+  { k: 'report_discounts', label: 'Discounts Report', ar: 'تقرير الخصومات', desc: 'Item and invoice discounts given to customers' },
+  { k: 'report_expenses', label: 'Expenses Report', ar: 'تقرير المصروفات', desc: 'Branch and category operating expenses breakdown' },
   { k: 'report_valuation', label: 'Stock Valuation Report', ar: 'تقرير تقييم المخزون وبطاقات الجرد', desc: 'Item batch quantities and stock value' },
   { k: 'report_itemcard', label: 'Item Movement Card', ar: 'بطاقة حركة الصنف التفصيلية', desc: 'Chronological ins and outs per product' },
   { k: 'report_movement', label: 'Movement Velocity Report', ar: 'تقرير سرعة دوران المخزون (سريع/بطيء)', desc: 'Fast, slow, and dead stock analysis' },
@@ -230,6 +232,10 @@ export function hasSectionAccess(
       return isFeatureOn(features, 'paybook') && (isAdmin || !!perms.ledger);
     case 'money':
       return isFeatureOn(features, 'money') && (isAdmin || !!perms.ledger);
+    case 'expenses':
+      if (!isFeatureOn(features, 'expenses')) return false;
+      if (isAdmin) return true;
+      return 'expenses' in perms ? !!perms.expenses : !!perms.ledger;
     case 'ledger':
       return isFeatureOn(features, 'ledger') && (isAdmin || !!perms.ledger);
     case 'barter':
@@ -299,9 +305,12 @@ export function isPermKeyVisible(
       return isFeatureOn(features, 'paybook');
     case 'delete_money':
     case 'edit_money':
+      return isFeatureOn(features, 'money');
     case 'delete_expenses':
     case 'edit_expenses':
-      return isFeatureOn(features, 'money');
+      return isFeatureOn(features, 'money') || isFeatureOn(features, 'expenses');
+    case 'expenses':
+      return isFeatureOn(features, 'expenses');
     case 'ledger':
       return isFeatureOn(features, 'ledger') || isFeatureOn(features, 'paybook') || isFeatureOn(features, 'money');
     case 'barter':
@@ -333,7 +342,10 @@ export function isPermKeyVisible(
     case 'report_audit':
       return isFeatureOn(features, 'reports');
     case 'report_aging':
+    case 'report_discounts':
       return isFeatureOn(features, 'reports') && isFeatureOn(features, 'sales');
+    case 'report_expenses':
+      return isFeatureOn(features, 'reports') && (isFeatureOn(features, 'expenses') || isFeatureOn(features, 'money'));
     case 'report_valuation':
     case 'report_itemcard':
     case 'report_movement':

@@ -16,6 +16,7 @@ import { ReturnsView } from './components/views/ReturnsView';
 import { BuyingGoodsView } from './components/views/BuyingGoodsView';
 import { PaymentBookView } from './components/views/PaymentBookView';
 import { MoneyView } from './components/views/MoneyView';
+import { ExpensesView } from './components/views/ExpensesView';
 import { BarterView } from './components/views/BarterView';
 import { ChecksView } from './components/views/ChecksView';
 import { InventoryView } from './components/views/InventoryView';
@@ -91,6 +92,7 @@ import type {
   User,
   Branch,
   MoneyAccount,
+  Expense,
 } from './types';
 import {
   invBalance,
@@ -173,6 +175,7 @@ function MainApp() {
 
   const [moneyMoveModalOpen, setMoneyMoveModalOpen] = useState(false);
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
+  const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
 
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<MoneyAccount>(blankAccount());
@@ -258,6 +261,7 @@ function MainApp() {
       setPaymentModalOpen(false);
       setMoneyMoveModalOpen(false);
       setExpenseModalOpen(false);
+      setEditingExpense(null);
       setAccountModalOpen(false);
       setCheckModalOpen(false);
       setPayoutModalOpen(false);
@@ -554,7 +558,26 @@ function MainApp() {
                 setAccountModalOpen(true);
               }}
               onNewMove={() => setMoneyMoveModalOpen(true)}
-              onNewExpense={() => setExpenseModalOpen(true)}
+              onNewExpense={() => {
+                setEditingExpense(null);
+                setExpenseModalOpen(true);
+              }}
+              onEditExpense={(exp) => {
+                setEditingExpense(exp);
+                setExpenseModalOpen(true);
+              }}
+            />
+          )}
+          {view === 'expenses' && (
+            <ExpensesView
+              onNewExpense={() => {
+                setEditingExpense(null);
+                setExpenseModalOpen(true);
+              }}
+              onEditExpense={(exp) => {
+                setEditingExpense(exp);
+                setExpenseModalOpen(true);
+              }}
             />
           )}
           {view === 'barter' && (
@@ -721,7 +744,11 @@ function MainApp() {
       />
       <ExpenseModal
         isOpen={expenseModalOpen}
-        onClose={() => setExpenseModalOpen(false)}
+        onClose={() => {
+          setExpenseModalOpen(false);
+          setEditingExpense(null);
+        }}
+        expense={editingExpense}
       />
       <AccountModal
         isOpen={accountModalOpen}
