@@ -58,6 +58,8 @@ export const REPORT_PERM_KEYS: PermItem[] = [
   { k: 'report_apaging', label: 'A/P Supplier Aging Report', ar: 'تقرير أعمار ذمم الموردين والدائنين', desc: 'Aging buckets for unpaid supplier invoices' },
   { k: 'report_balance', label: 'Balance Sheet & Equity', ar: 'الميزانية العمومية والمركز المالي', desc: 'Assets, liabilities, and owner equity' },
   { k: 'report_cashflow', label: 'Cash Flow Statement', ar: 'قائمة التدفقات النقدية', desc: 'Cash inflows, operating expenses, and net flow' },
+  { k: 'report_deleted', label: 'Delete Records', ar: 'سجل المحذوفات', desc: 'View deleted items, invoices, payments, expenses, and records in Reports' },
+  { k: 'restore_deleted', label: 'Restore Delete Records (Husk)', ar: 'استعادة المحذوفات (هيكل فارغ)', desc: 'Restore deleted records as empty husks (keeps stock & balances untouched)' },
 ];
 
 export const SENSITIVE_FINANCIAL_PERM_KEYS: PermItem[] = [
@@ -125,6 +127,9 @@ export function canViewReport(user: User | null | undefined, reportId: string): 
   if (user.role === 'admin') return true;
   // If user doesn't have general reports permission, block all reports
   if (!user.perms?.reports) return false;
+  if (reportId === 'deleted') {
+    return !!user.perms?.report_deleted;
+  }
   const key = `report_${reportId}`;
   // If specific report key exists in perms, check it; if undefined on existing user, check if reports general was granted
   if (user.perms && key in user.perms) {
@@ -132,6 +137,15 @@ export function canViewReport(user: User | null | undefined, reportId: string): 
   }
   // Default to true if user has general reports permission and granular key not yet initialized
   return true;
+}
+
+/**
+ * Check if a user can restore a deleted record as an empty husk inside Reports -> Deleted Records.
+ */
+export function canRestoreDeleted(user: User | null | undefined): boolean {
+  if (!user) return false;
+  if (user.role === 'admin') return true;
+  return !!user.perms?.reports && !!user.perms?.report_deleted && !!user.perms?.restore_deleted;
 }
 
 /**
@@ -340,6 +354,8 @@ export function isPermKeyVisible(
       return isFeatureOn(features, 'customers');
     case 'reports':
     case 'report_audit':
+    case 'report_deleted':
+    case 'restore_deleted':
       return isFeatureOn(features, 'reports');
     case 'report_aging':
     case 'report_discounts':

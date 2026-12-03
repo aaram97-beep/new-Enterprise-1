@@ -15,10 +15,30 @@ import {
   resolveExpenseCategories,
 } from '../../utils/expenses';
 import { ExpenseCategoryPieCard } from '../common/ExpenseCategoryPieCard';
-import { Download } from 'lucide-react';
+import { Modal } from '../common/Modal';
+import {
+  DELETED_ENTITY_META,
+  DELETED_ENTITY_TYPES,
+  canRestoreHusk,
+  type HuskRestoreOverrides,
+} from '../../utils/deletedRecords';
+import type { DeletedEntityType, DeletedRecord } from '../../types';
+import { Archive, AlertTriangle, CheckCircle2, Download, RotateCcw } from 'lucide-react';
 
 export const ReportsView: React.FC = () => {
-  const { db, sessionUser, stockOf, t, canAccess, canViewReport, canViewCost, canViewCompanyWorth, maskCost } = useIMS();
+  const {
+    db,
+    sessionUser,
+    stockOf,
+    t,
+    canAccess,
+    canViewReport,
+    canRestoreDeleted,
+    restoreDeletedHusk,
+    canViewCost,
+    canViewCompanyWorth,
+    maskCost,
+  } = useIMS();
   const canSales = canAccess('sales');
   const canPur = canAccess('purchasing');
   const canInv = canAccess('inventory');
@@ -29,8 +49,26 @@ export const ReportsView: React.FC = () => {
   const { trackLot, trackExpiry } = getGlobalTrackFlags(db.settings);
   const today = todayStr();
   const [reportKind, setReportKind] = useState<
-    'aging' | 'discounts' | 'expenses' | 'valuation' | 'cost_profit' | 'itemcard' | 'movement' | 'loss' | 'audit'
+    | 'aging'
+    | 'discounts'
+    | 'expenses'
+    | 'valuation'
+    | 'cost_profit'
+    | 'itemcard'
+    | 'movement'
+    | 'loss'
+    | 'audit'
+    | 'deleted'
   >('aging');
+
+  // Deleted Records state
+  const [delSearch, setDelSearch] = useState('');
+  const [delType, setDelType] = useState<'all' | DeletedEntityType>('all');
+  const [delBranch, setDelBranch] = useState<string>('0');
+  const [delStatus, setDelStatus] = useState<'all' | 'pending' | 'restored'>('all');
+  const [delRange, setDelRange] = useState({ from: '', to: '' });
+  const [restoreTarget, setRestoreTarget] = useState<DeletedRecord | null>(null);
+  const [restoreOverrides, setRestoreOverrides] = useState<HuskRestoreOverrides>({});
 
   // A/R Aging state
   const [agingSearch, setAgingSearch] = useState('');
@@ -367,6 +405,95 @@ export const ReportsView: React.FC = () => {
     return Array.from(set);
   })();
 
+  const toLocalYmd = (ts: number) => {
+    const d = new Date(ts);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const scopedDeletedRecords = (db.deletedRecords || [])
+    .slice()
+    .sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0))
+    .filter((r) => {
+      if (!sessionUser) return false;
+      if (sessionUser.role === 'admin') return true;
+      if (r.entityType === 'branch' || r.entityType === 'user') return false;
+      if (r.branchId === null) return true;
+      return (sessionUser.branchIds || []).includes(r.branchId);
+    });
+
+  const filteredDeletedRecords = scopedDeletedRecords.filter((r) => {
+    if (delType !== 'all' && r.entityType !== delType) return false;
+    if (delBranch === '__global__' && r.branchId !== null) return false;
+    if (delBranch !== '0' && delBranch !== '__global__' && r.branchId !== delBranch) return false;
+    if (delStatus === 'pending' && r.huskRestoredAt) return false;
+    if (delStatus === 'restored' && !r.huskRestoredAt) return false;
+    if (delRange.from || delRange.to) {
+      const ymd = toLocalYmd(r.deletedAt || 0);
+      if (delRange.from && ymd < delRange.from) return false;
+      if (delRange.to && ymd > delRange.to) return false;
+    }
+    const q = delSearch.trim().toLowerCase();
+    if (q) {
+      const typeLabel = t(DELETED_ENTITY_META[r.entityType]?.label || r.entityType).toLowerCase();
+      const bLabel = r.branchId ? branchName(r.branchId).toLowerCase() : t('Company-wide').toLowerCase();
+      const hay = `${r.docNo} ${r.label} ${r.summary} ${r.deletedBy} ${typeLabel} ${bLabel}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const deletedPendingCount = filteredDeletedRecords.filter((r) => !r.huskRestoredAt).length;
+  const deletedRestoredCount = filteredDeletedRecords.filter((r) => Boolean(r.huskRestoredAt)).length;
+
+  const renderDeletedAmount = (r: DeletedRecord) => {
+    if (
+      r.entityType === 'delivery' ||
+      r.entityType === 'returnSlip' ||
+      r.entityType === 'arrival' ||
+      r.entityType === 'branch' ||
+      r.entityType === 'user'
+    ) {
+      return '—';
+    }
+    if (
+      r.entityType === 'intake' ||
+      r.entityType === 'serviceReceipt' ||
+      r.entityType === 'item' ||
+      r.entityType === 'barter'
+    ) {
+      return maskCost(r.amount);
+    }
+    if (r.entityType === 'account') {
+      return canViewCompanyWorth() ? fmt(r.amount) : '***';
+    }
+    return fmt(r.amount);
+  };
+
+  const openRestoreModal = (r: DeletedRecord) => {
+    const baseCheck = canRestoreHusk(r, db, sessionUser, {});
+    const initialOverrides: HuskRestoreOverrides = {};
+    if (baseCheck.missingParents.needsBranch) {
+      initialOverrides.branchId = accessibleBranches[0]?.id || db.branches[0]?.id || '';
+    }
+    if (baseCheck.missingParents.needsCustomer) {
+      initialOverrides.customerId = db.customers[0]?.id || '';
+    }
+    if (baseCheck.missingParents.needsAccount) {
+      const cashAcct = db.accounts.find((a) => a.type !== 'cheques');
+      initialOverrides.accountId = cashAcct?.id || '';
+    }
+    setRestoreOverrides(initialOverrides);
+    setRestoreTarget(r);
+  };
+
+  const restoreBaseCheck = restoreTarget ? canRestoreHusk(restoreTarget, db, sessionUser, {}) : null;
+  const restoreLiveCheck = restoreTarget
+    ? canRestoreHusk(restoreTarget, db, sessionUser, restoreOverrides)
+    : null;
+
   const allReportTabs = [
     { id: 'aging', label: 'A/R Aging' },
     { id: 'discounts', label: 'Discounts Report' },
@@ -377,6 +504,7 @@ export const ReportsView: React.FC = () => {
     { id: 'movement', label: 'Item Velocity' },
     { id: 'loss', label: 'Loss Report' },
     { id: 'audit', label: 'Audit Log' },
+    { id: 'deleted', label: 'Delete Records' },
   ];
 
   const reportTabs = allReportTabs.filter((tItem) => {
@@ -1840,6 +1968,460 @@ export const ReportsView: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Tab: Deleted Records Archive */}
+      {activeReport === 'deleted' && (
+        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4 md:p-6 space-y-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="font-bold text-base md:text-lg text-slate-900 flex items-center gap-2">
+                <Archive className="w-4 h-4 text-slate-600 shrink-0" />
+                <span>{t('Delete Records')}</span>
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {t('Complete history of deleted records across the system. Restoring creates an empty husk without affecting stock or balances.')}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                exportCSV(
+                  'deleted-records',
+                  filteredDeletedRecords.map((r) => ({
+                    type: t(DELETED_ENTITY_META[r.entityType]?.label || r.entityType),
+                    docNo: r.docNo,
+                    label: r.label,
+                    branch: r.branchId ? branchName(r.branchId) : t('Company-wide'),
+                    deletedAt: fmtDateTime(r.deletedAt),
+                    deletedBy: r.deletedBy,
+                    originalAmount: renderDeletedAmount(r),
+                    summary: r.summary,
+                    status: r.huskRestoredAt
+                      ? `Husk restored ${fmtDateTime(r.huskRestoredAt)}`
+                      : 'Archived',
+                  }))
+                )
+              }
+              title="Export CSV"
+              className="bg-emerald-600 hover:bg-emerald-700 text-white p-2 rounded-xl text-xs flex items-center justify-center shrink-0 cursor-pointer shadow-md shadow-emerald-500/20"
+            >
+              <Download className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={delSearch}
+              onChange={(e) => setDelSearch(e.target.value)}
+              placeholder={t('Search doc no / name / user...')}
+              className="border border-slate-300 rounded-xl px-3 py-1.5 text-xs sm:text-sm flex-1 min-w-[180px] sm:max-w-xs bg-white"
+            />
+            <select
+              aria-label={t('Type')}
+              value={delType}
+              onChange={(e) => setDelType(e.target.value as 'all' | DeletedEntityType)}
+              className="border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs sm:text-sm bg-white cursor-pointer"
+            >
+              <option value="all">{t('All types')}</option>
+              {DELETED_ENTITY_TYPES.filter((et) => {
+                if (sessionUser?.role !== 'admin' && (et === 'branch' || et === 'user')) return false;
+                if (
+                  isDirectSale &&
+                  et === 'delivery' &&
+                  !scopedDeletedRecords.some((r) => r.entityType === 'delivery')
+                ) {
+                  return false;
+                }
+                return true;
+              }).map((et) => (
+                <option key={et} value={et}>
+                  {t(DELETED_ENTITY_META[et].label)}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label={t('Branch')}
+              value={delBranch}
+              onChange={(e) => setDelBranch(e.target.value)}
+              className="border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs sm:text-sm bg-white cursor-pointer"
+            >
+              <option value="0">{t('All branches')}</option>
+              <option value="__global__">{t('Company-wide')}</option>
+              {accessibleBranches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label={t('Status')}
+              value={delStatus}
+              onChange={(e) => setDelStatus(e.target.value as 'all' | 'pending' | 'restored')}
+              className="border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs sm:text-sm bg-white cursor-pointer"
+            >
+              <option value="all">{t('All statuses')}</option>
+              <option value="pending">{t('Archived only')}</option>
+              <option value="restored">{t('Restored as Husk')}</option>
+            </select>
+            <label className="text-xs text-slate-500 flex items-center gap-1">
+              {t('From')}{' '}
+              <input
+                type="date"
+                value={delRange.from}
+                onChange={(e) => setDelRange((p) => ({ ...p, from: e.target.value }))}
+                className="border border-slate-300 rounded-lg px-2 py-1 text-xs"
+              />
+            </label>
+            <label className="text-xs text-slate-500 flex items-center gap-1">
+              {t('To')}{' '}
+              <input
+                type="date"
+                value={delRange.to}
+                onChange={(e) => setDelRange((p) => ({ ...p, to: e.target.value }))}
+                className="border border-slate-300 rounded-lg px-2 py-1 text-xs"
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="min-w-0 rounded-xl border border-slate-200 p-3 bg-slate-50/60">
+              <div className="text-[11px] uppercase tracking-wider font-semibold text-slate-500">
+                {t('Total Archived')}
+              </div>
+              <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                {filteredDeletedRecords.length}
+              </div>
+            </div>
+            <div className="min-w-0 rounded-xl border border-slate-200 p-3 bg-amber-50/50">
+              <div className="text-[11px] uppercase tracking-wider font-semibold text-amber-800">
+                {t('Pending Restore')}
+              </div>
+              <div className="text-lg font-bold text-amber-800 tabular-nums mt-0.5">
+                {deletedPendingCount}
+              </div>
+            </div>
+            <div className="min-w-0 rounded-xl border border-slate-200 p-3 bg-emerald-50/50">
+              <div className="text-[11px] uppercase tracking-wider font-semibold text-emerald-700">
+                {t('Restored as Husk')}
+              </div>
+              <div className="text-lg font-bold text-emerald-700 tabular-nums mt-0.5">
+                {deletedRestoredCount}
+              </div>
+            </div>
+          </div>
+
+          {/* Mobile Deleted Records List */}
+          <div className="md:hidden border border-slate-200 rounded-xl divide-y divide-slate-200 overflow-hidden bg-white">
+            {filteredDeletedRecords.map((r) => {
+              const typeLabel = t(DELETED_ENTITY_META[r.entityType]?.label || r.entityType);
+              return (
+                <div key={r.id} className="p-3.5 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold">
+                          {typeLabel}
+                        </span>
+                        <span className="font-mono text-xs font-bold text-slate-900">{r.docNo}</span>
+                      </div>
+                      <div className="font-semibold text-sm text-slate-900 mt-1 break-words">{r.label}</div>
+                      <div className="text-xs text-slate-500">
+                        {r.branchId ? branchName(r.branchId) : t('Company-wide')} · {r.deletedBy} · {fmtDateTime(r.deletedAt)}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0 tabular-nums">
+                      <div className="text-xs font-bold text-slate-900">{renderDeletedAmount(r)}</div>
+                      {r.huskRestoredAt ? (
+                        <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
+                          {t('Restored')}
+                        </span>
+                      ) : (
+                        <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
+                          {t('Archived')}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {r.summary && (
+                    <div className="text-xs text-slate-600 bg-slate-50 rounded-lg px-2.5 py-1.5 break-words">
+                      {r.summary}
+                    </div>
+                  )}
+                  {r.huskRestoredAt && (
+                    <div className="text-[11px] text-emerald-700">
+                      {t('Restored by')} {r.huskRestoredBy || '—'} · {fmtDateTime(r.huskRestoredAt)}
+                    </div>
+                  )}
+                  {canRestoreDeleted() && !r.huskRestoredAt && (
+                    <div className="pt-1 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => openRestoreModal(r)}
+                        className="px-3 py-1.5 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        {t('Restore Husk')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {filteredDeletedRecords.length === 0 && (
+              <div className="p-8 text-center text-slate-400 text-sm">
+                {t('No deleted records match your filters.')}
+              </div>
+            )}
+          </div>
+
+          {/* Desktop Deleted Records Table */}
+          <div className="hidden md:block overflow-x-auto max-h-[70vh] border border-slate-200 rounded-xl">
+            <table className="w-full text-xs">
+              <thead className="text-[11px] text-slate-500 uppercase bg-slate-50 border-b border-slate-200 sticky top-0">
+                <tr>
+                  <th className="text-left px-2.5 py-2.5">{t('Type')}</th>
+                  <th className="text-left px-2.5 py-2.5">{t('Ref')}</th>
+                  <th className="text-left px-2.5 py-2.5">{t('Account')} / {t('Name')}</th>
+                  <th className="text-left px-2.5 py-2.5">{t('Branch')}</th>
+                  <th className="text-left px-2.5 py-2.5">{t('Deleted By')}</th>
+                  <th className="text-left px-2.5 py-2.5">{t('Summary')}</th>
+                  <th className="text-right px-2.5 py-2.5">{t('Amount')}</th>
+                  <th className="text-center px-2.5 py-2.5">{t('Status')}</th>
+                  {canRestoreDeleted() && (
+                    <th className="text-right px-2.5 py-2.5">{t('Action')}</th>
+                  )}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredDeletedRecords.map((r) => {
+                  const typeLabel = t(DELETED_ENTITY_META[r.entityType]?.label || r.entityType);
+                  return (
+                    <tr key={r.id} className="hover:bg-slate-50/70">
+                      <td className="px-2.5 py-2 whitespace-nowrap">
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-semibold">
+                          {typeLabel}
+                        </span>
+                      </td>
+                      <td className="px-2.5 py-2 font-mono text-xs font-semibold text-slate-900 whitespace-nowrap">
+                        {r.docNo}
+                      </td>
+                      <td className="px-2.5 py-2 text-xs font-medium text-slate-800 max-w-[135px] truncate" title={r.label}>
+                        {r.label}
+                      </td>
+                      <td className="px-2.5 py-2 text-xs text-slate-600 max-w-[115px] truncate" title={r.branchId ? branchName(r.branchId) : t('Company-wide')}>
+                        {r.branchId ? branchName(r.branchId) : t('Company-wide')}
+                      </td>
+                      <td className="px-2.5 py-2 whitespace-nowrap">
+                        <div className="text-xs font-medium text-slate-700 leading-tight">{r.deletedBy}</div>
+                        <div className="text-[10px] font-mono text-slate-400 leading-tight">{fmtDateTime(r.deletedAt)}</div>
+                      </td>
+                      <td className="px-2.5 py-2 text-xs text-slate-500 max-w-[165px] truncate" title={r.summary}>
+                        {r.summary || '—'}
+                      </td>
+                      <td className="px-2.5 py-2 text-right font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                        {renderDeletedAmount(r)}
+                      </td>
+                      <td className="px-2.5 py-2 text-center whitespace-nowrap">
+                        {r.huskRestoredAt ? (
+                          <div className="inline-flex flex-col items-center">
+                            <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold inline-flex items-center gap-1">
+                              <CheckCircle2 className="w-3 h-3" />
+                              {t('Restored Husk')}
+                            </span>
+                            <span className="text-[10px] text-slate-400 mt-0.5">
+                              {r.huskRestoredBy || '—'} · {fmtDateTime(r.huskRestoredAt)}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
+                            {t('Archived')}
+                          </span>
+                        )}
+                      </td>
+                      {canRestoreDeleted() && (
+                        <td className="px-2.5 py-2 text-right whitespace-nowrap">
+                          {!r.huskRestoredAt ? (
+                            <button
+                              type="button"
+                              onClick={() => openRestoreModal(r)}
+                              className="px-2 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              {t('Restore Husk')}
+                            </button>
+                          ) : (
+                            <span className="text-xs text-slate-400">—</span>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+                {filteredDeletedRecords.length === 0 && (
+                  <tr>
+                    <td
+                      colSpan={canRestoreDeleted() ? 9 : 8}
+                      className="p-8 text-center text-slate-400 text-sm"
+                    >
+                      {t('No deleted records match your filters.')}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Restore Husk Confirmation Modal */}
+      <Modal
+        isOpen={Boolean(restoreTarget)}
+        onClose={() => {
+          setRestoreTarget(null);
+          setRestoreOverrides({});
+        }}
+        title={t('Restore Empty Husk?')}
+        maxWidth="max-w-lg"
+      >
+        {restoreTarget && (
+          <div className="space-y-4 text-xs sm:text-sm">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 text-[11px] font-semibold">
+                  {t(DELETED_ENTITY_META[restoreTarget.entityType]?.label || restoreTarget.entityType)}
+                </span>
+                <span className="font-mono text-xs font-bold text-slate-900">
+                  {restoreTarget.docNo}
+                </span>
+              </div>
+              <div className="font-semibold text-slate-900">{restoreTarget.label}</div>
+              {restoreTarget.summary && (
+                <div className="text-xs text-slate-500">{restoreTarget.summary}</div>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 text-xs text-blue-900 leading-relaxed">
+              {t(
+                'Restoring creates an empty husk only (keeps the document number, date, and party, with 0 quantities, 0 amounts, and 0 balances so inventory, cash, and financial reports remain unaffected). You can later edit the husk if needed.'
+              )}
+            </div>
+
+            {restoreBaseCheck?.missingParents.needsBranch && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {t('Select replacement branch (original branch was deleted)')}
+                </label>
+                <select
+                  value={restoreOverrides.branchId || ''}
+                  onChange={(e) =>
+                    setRestoreOverrides((prev) => ({ ...prev, branchId: e.target.value }))
+                  }
+                  className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs sm:text-sm bg-white"
+                >
+                  {(sessionUser?.role === 'admin' ? db.branches : accessibleBranches).length === 0 ? (
+                    <option value="">{t('No branches available')}</option>
+                  ) : (
+                    (sessionUser?.role === 'admin' ? db.branches : accessibleBranches).map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name} ({b.code})
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+            )}
+
+            {restoreBaseCheck?.missingParents.needsCustomer && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {t('Select replacement customer / supplier (original account was deleted)')}
+                </label>
+                <select
+                  value={restoreOverrides.customerId || ''}
+                  onChange={(e) =>
+                    setRestoreOverrides((prev) => ({ ...prev, customerId: e.target.value }))
+                  }
+                  className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs sm:text-sm bg-white"
+                >
+                  {db.customers.length === 0 ? (
+                    <option value="">{t('No accounts available')}</option>
+                  ) : (
+                    db.customers.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+            )}
+
+            {restoreBaseCheck?.missingParents.needsAccount && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {t('Select replacement money account (original account was deleted)')}
+                </label>
+                <select
+                  value={restoreOverrides.accountId || ''}
+                  onChange={(e) =>
+                    setRestoreOverrides((prev) => ({ ...prev, accountId: e.target.value }))
+                  }
+                  className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs sm:text-sm bg-white"
+                >
+                  {db.accounts.filter((a) => a.type !== 'cheques').length === 0 ? (
+                    <option value="">{t('No money accounts available')}</option>
+                  ) : (
+                    db.accounts
+                      .filter((a) => a.type !== 'cheques')
+                      .map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                        </option>
+                      ))
+                  )}
+                </select>
+              </div>
+            )}
+
+            {restoreLiveCheck && !restoreLiveCheck.ok && restoreLiveCheck.reason && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-800 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                <span>{t(restoreLiveCheck.reason)}</span>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setRestoreTarget(null);
+                  setRestoreOverrides({});
+                }}
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs sm:text-sm font-medium cursor-pointer"
+              >
+                {t('Cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={!restoreLiveCheck?.ok}
+                onClick={() => {
+                  if (!restoreTarget) return;
+                  const res = restoreDeletedHusk(restoreTarget, restoreOverrides);
+                  if (res.ok) {
+                    setRestoreTarget(null);
+                    setRestoreOverrides({});
+                  }
+                }}
+                className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 shadow-md shadow-blue-500/20 cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                {t('Confirm Restore Husk')}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };

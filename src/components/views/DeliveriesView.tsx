@@ -6,6 +6,9 @@ import { printDocument } from '../../utils/printService';
 import { exportCSV } from '../../utils/exportImport';
 import { formatLineBatchExpirySuffix } from '../../utils/tracking';
 import { Download, Printer, Edit2, Trash2, Send, Calendar, Check, X } from 'lucide-react';
+import { ConfirmDialog } from '../common/ConfirmDialog';
+import { describeDeleteImpact } from '../../utils/deleteImpact';
+import { isHuskRecord } from '../../utils/deletedRecords';
 import type { Delivery, Invoice, ReturnSlip } from '../../types';
 
 interface DeliveriesViewProps {
@@ -24,6 +27,7 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
   const [deliveryFilter, setDeliveryFilter] = useState('');
   const [editingDateId, setEditingDateId] = useState<string | null>(null);
   const [editingDateValue, setEditingDateValue] = useState<string>('');
+  const [pendingDelete, setPendingDelete] = useState<Delivery | null>(null);
   const today = todayStr();
 
   const customerName = (id: string) => (db.customers.find((c) => c.id === id) || {}).name || '—';
@@ -422,6 +426,11 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-mono text-xs font-bold text-slate-900">{d.no}</span>
+                    {isHuskRecord('delivery', d) && (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold uppercase tracking-wide">
+                        {t('Husk')}
+                      </span>
+                    )}
                     {editingDateId === d.id ? (
                       <div className="flex items-center gap-1">
                         <input
@@ -524,7 +533,7 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
                 {canDelete('deliveries') && (
                   <button
                     type="button"
-                    onClick={() => deleteDelivery(d)}
+                    onClick={() => setPendingDelete(d)}
                     className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold inline-flex items-center gap-1 cursor-pointer"
                   >
                     <Trash2 className="w-3 h-3" />
@@ -555,7 +564,14 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
               {deliverySlips.map((d) => (
                 <tr key={d.id} className="hover:bg-slate-50/80 transition-colors">
                   <td className="px-3 py-2.5 font-mono text-xs font-semibold text-slate-900">
-                    {d.no}
+                    <div className="inline-flex items-center gap-1.5">
+                      <span>{d.no}</span>
+                      {isHuskRecord('delivery', d) && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-sans font-semibold uppercase tracking-wide">
+                          {t('Husk')}
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="px-3 py-2.5 text-xs">
                     {editingDateId === d.id ? (
@@ -659,7 +675,7 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
                     {canDelete('deliveries') && (
                       <button
                         type="button"
-                        onClick={() => deleteDelivery(d)}
+                        onClick={() => setPendingDelete(d)}
                         className="text-rose-600 hover:text-rose-800 font-semibold hover:underline cursor-pointer"
                       >
                         {t('Del')}
@@ -679,6 +695,14 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
           </table>
         </div>
       </div>
+
+      <ConfirmDialog
+        preview={pendingDelete ? describeDeleteImpact('delivery', pendingDelete, db, t) : null}
+        onClose={() => setPendingDelete(null)}
+        onConfirm={() => {
+          if (pendingDelete) deleteDelivery(pendingDelete);
+        }}
+      />
     </div>
   );
 };

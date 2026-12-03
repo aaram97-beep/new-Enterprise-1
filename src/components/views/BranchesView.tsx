@@ -1,7 +1,9 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useIMS } from '../../context/IMSContext';
 import { fmt, r2 } from '../../utils/formatters';
 import { Plus, Edit2, Trash2 } from 'lucide-react';
+import { ConfirmDialog } from '../common/ConfirmDialog';
+import { describeDeleteImpact } from '../../utils/deleteImpact';
 import type { Branch } from '../../types';
 
 interface BranchesViewProps {
@@ -11,6 +13,7 @@ interface BranchesViewProps {
 
 export const BranchesView: React.FC<BranchesViewProps> = ({ onNewBranch, onEditBranch }) => {
   const { db, deleteBranch, t } = useIMS();
+  const [pendingDelete, setPendingDelete] = useState<Branch | null>(null);
 
   const branchDistinctItems = (bid: string) =>
     new Set(db.stocks.filter((s) => s.branchId === bid).map((s) => s.itemId)).size;
@@ -80,7 +83,7 @@ export const BranchesView: React.FC<BranchesViewProps> = ({ onNewBranch, onEditB
               {!b.isMain && (
                 <button
                   type="button"
-                  onClick={() => deleteBranch(b)}
+                  onClick={() => setPendingDelete(b)}
                   className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Trash2 className="w-3 h-3" />
@@ -133,7 +136,7 @@ export const BranchesView: React.FC<BranchesViewProps> = ({ onNewBranch, onEditB
                   {!b.isMain && (
                     <button
                       type="button"
-                      onClick={() => deleteBranch(b)}
+                      onClick={() => setPendingDelete(b)}
                       className="text-rose-600 hover:text-rose-800 font-semibold hover:underline cursor-pointer"
                     >
                       {t('Del')}
@@ -145,6 +148,18 @@ export const BranchesView: React.FC<BranchesViewProps> = ({ onNewBranch, onEditB
           </tbody>
         </table>
       </div>
+
+      <ConfirmDialog
+        isOpen={Boolean(pendingDelete)}
+        onClose={() => setPendingDelete(null)}
+        preview={pendingDelete ? describeDeleteImpact('branch', pendingDelete, db, t) : null}
+        onConfirm={() => {
+          if (pendingDelete) {
+            deleteBranch(pendingDelete);
+            setPendingDelete(null);
+          }
+        }}
+      />
     </div>
   );
 };

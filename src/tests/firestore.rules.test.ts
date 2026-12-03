@@ -23,9 +23,9 @@ test('firestore.rules enforces rules_version 2 and default-deny catch-all', () =
   assert.match(rulesText, /match \/\{document=\*\*\}\s*\{\s*allow read, write:\s*if false;/);
 });
 
-test('all 24 collections in firebase-blueprint.json have explicit match blocks in firestore.rules', () => {
+test('all 25 collections in firebase-blueprint.json have explicit match blocks in firestore.rules', () => {
   const paths = Object.keys(blueprint.firestore || {});
-  assert.equal(paths.length, 24);
+  assert.equal(paths.length, 25);
 
   const expectedMatches = [
     /match \/settings\/\{settingId\}/,
@@ -52,6 +52,7 @@ test('all 24 collections in firebase-blueprint.json have explicit match blocks i
     /match \/moneyMoves\/\{moveId\}/,
     /match \/expenses\/\{expenseId\}/,
     /match \/audit\/\{auditId\}/,
+    /match \/deletedRecords\/\{recordId\}/,
   ];
   for (const pattern of expectedMatches) {
     assert.match(rulesText, pattern);
@@ -331,4 +332,59 @@ test('computeFirestoreDiffOps emits minimal incremental batch ops, soft-deletes 
     showCustomerListDropdowns: 'invalid' as unknown as boolean,
   });
   assert.equal('showCustomerListDropdowns' in settingsInvalid, false);
+
+  // Verify deletedRecords accessScope mapping & permanent archive protection
+  const invDel = sanitizeRecordForFirestore('deletedRecords', {
+    id: 'del_inv_1',
+    entityType: 'invoice',
+    originalId: 'inv1',
+    docNo: 'INV-1001',
+    label: 'Customer A',
+    branchId: 'b1',
+    deletedAt: 1700000000000,
+    deletedBy: 'Admin',
+    amount: 500,
+    summary: '1 line',
+    snapshot: { id: 'inv1', no: 'INV-1001' },
+    huskRestoredAt: null,
+    huskRestoredBy: null,
+  });
+  assert.equal(invDel.accessScope, 'b1');
+
+  const itemDel = sanitizeRecordForFirestore('deletedRecords', {
+    id: 'del_itm_1',
+    entityType: 'item',
+    originalId: 'itm1',
+    docNo: 'SKU-1',
+    label: 'Item A',
+    branchId: null,
+    deletedAt: 1700000000000,
+    deletedBy: 'Admin',
+    amount: 10,
+    summary: 'Catalog',
+    snapshot: { id: 'itm1' },
+    huskRestoredAt: null,
+    huskRestoredBy: null,
+  });
+  assert.equal(itemDel.accessScope, '__global__');
+
+  const usrDel = sanitizeRecordForFirestore('deletedRecords', {
+    id: 'del_usr_1',
+    entityType: 'user',
+    originalId: 'u2',
+    docNo: 'clerk1',
+    label: 'Clerk',
+    branchId: null,
+    deletedAt: 1700000000000,
+    deletedBy: 'Admin',
+    amount: 0,
+    summary: 'User',
+    snapshot: { id: 'u2' },
+    huskRestoredAt: null,
+    huskRestoredBy: null,
+  });
+  assert.equal(usrDel.accessScope, '__admin__');
+
+  assert.match(rulesText, /isValidDeletedRecord\(incoming\(\), recordId\)/);
+  assert.match(rulesText, /canRestoreDeleted\(\)/);
 });

@@ -10,6 +10,9 @@ import {
   creditedOf,
 } from '../../utils/calculations';
 import { printDocument } from '../../utils/printService';
+import { ConfirmDialog } from '../common/ConfirmDialog';
+import { describeDeleteImpact } from '../../utils/deleteImpact';
+import { isHuskRecord } from '../../utils/deletedRecords';
 import { Plus, Printer, Edit2, Trash2, Link, Send } from 'lucide-react';
 import type { ReturnSlip, ReturnInvoice } from '../../types';
 
@@ -17,6 +20,7 @@ interface ReturnsViewProps {
   onNewReturnSlip: () => void;
   onEditReturnSlip: (slip: ReturnSlip) => void;
   onAttachCreditNote: (slip: ReturnSlip) => void;
+  onEditCreditNote: (cn: ReturnInvoice) => void;
   onNewDeliveryForReturnSlip: (slip: ReturnSlip) => void;
 }
 
@@ -24,12 +28,18 @@ export const ReturnsView: React.FC<ReturnsViewProps> = ({
   onNewReturnSlip,
   onEditReturnSlip,
   onAttachCreditNote,
+  onEditCreditNote,
   onNewDeliveryForReturnSlip,
 }) => {
   const { db, deleteReturnSlip, deleteReturnInvoice, sessionUser, t, canDelete, canEdit } = useIMS();
   const isDirectSale = db.settings.directSaleMode === true;
   const [slipFilter, setSlipFilter] = useState('');
   const [creditFilter, setCreditFilter] = useState('');
+  const [pendingDelete, setPendingDelete] = useState<
+    | { kind: 'returnSlip'; doc: ReturnSlip }
+    | { kind: 'creditNote'; doc: ReturnInvoice }
+    | null
+  >(null);
 
   const myReturnSlips = ((): ReturnSlip[] => {
     if (!sessionUser || sessionUser.role === 'admin') return db.returnSlips;
@@ -152,6 +162,11 @@ export const ReturnsView: React.FC<ReturnsViewProps> = ({
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-mono text-xs font-bold text-slate-900">{r.no}</span>
+                      {isHuskRecord('returnSlip', r) && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold uppercase tracking-wide">
+                          {t('Husk')}
+                        </span>
+                      )}
                       <span className="text-xs text-slate-500">{fmtDate(r.date)}</span>
                     </div>
                     <div className="font-semibold text-sm text-slate-900 mt-0.5">
@@ -257,7 +272,7 @@ export const ReturnsView: React.FC<ReturnsViewProps> = ({
                   {canDelete('returns') && (
                     <button
                       type="button"
-                      onClick={() => deleteReturnSlip(r)}
+                      onClick={() => setPendingDelete({ kind: 'returnSlip', doc: r })}
                       className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Trash2 className="w-3 h-3" />
@@ -312,7 +327,14 @@ export const ReturnsView: React.FC<ReturnsViewProps> = ({
                 return (
                   <tr key={r.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="px-3 py-2.5 font-mono text-xs font-semibold text-slate-900">
-                      {r.no}
+                      <div className="inline-flex items-center gap-1.5">
+                        <span>{r.no}</span>
+                        {isHuskRecord('returnSlip', r) && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-sans font-semibold uppercase tracking-wide">
+                            {t('Husk')}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-3 py-2.5 text-xs text-slate-500">{fmtDate(r.date)}</td>
                     <td className="px-3 py-2.5 font-medium text-slate-800">
@@ -423,7 +445,7 @@ export const ReturnsView: React.FC<ReturnsViewProps> = ({
                       {canDelete('returns') && (
                         <button
                           type="button"
-                          onClick={() => deleteReturnSlip(r)}
+                          onClick={() => setPendingDelete({ kind: 'returnSlip', doc: r })}
                           className="text-rose-600 hover:text-rose-800 font-semibold hover:underline cursor-pointer"
                         >
                           {t('Del')}
@@ -473,6 +495,11 @@ export const ReturnsView: React.FC<ReturnsViewProps> = ({
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-mono text-xs font-bold text-slate-900">{r.no}</span>
+                    {isHuskRecord('creditNote', r) && (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold uppercase tracking-wide">
+                        {t('Husk')}
+                      </span>
+                    )}
                     <span className="text-xs text-slate-500">{fmtDate(r.date)}</span>
                   </div>
                   <div className="font-semibold text-sm text-slate-900 mt-0.5">
@@ -496,10 +523,20 @@ export const ReturnsView: React.FC<ReturnsViewProps> = ({
                   <Printer className="w-3 h-3" />
                   {t('Print')}
                 </button>
+                {canEdit('returns') && (
+                  <button
+                    type="button"
+                    onClick={() => onEditCreditNote(r)}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Edit2 className="w-3 h-3" />
+                    {t('Edit')}
+                  </button>
+                )}
                 {canDelete('returns') && (
                   <button
                     type="button"
-                    onClick={() => deleteReturnInvoice(r)}
+                    onClick={() => setPendingDelete({ kind: 'creditNote', doc: r })}
                     className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold inline-flex items-center gap-1 cursor-pointer"
                   >
                     <Trash2 className="w-3 h-3" />
@@ -532,7 +569,14 @@ export const ReturnsView: React.FC<ReturnsViewProps> = ({
               {filteredReturnInvoices.map((r) => (
                 <tr key={r.id} className="hover:bg-slate-50/80 transition-colors">
                   <td className="px-3 py-2.5 font-mono text-xs font-semibold text-slate-900">
-                    {r.no}
+                    <div className="inline-flex items-center gap-1.5">
+                      <span>{r.no}</span>
+                      {isHuskRecord('creditNote', r) && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-sans font-semibold uppercase tracking-wide">
+                          {t('Husk')}
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="px-3 py-2.5 text-xs text-slate-500">{fmtDate(r.date)}</td>
                   <td className="px-3 py-2.5 font-medium text-slate-800">
@@ -553,10 +597,20 @@ export const ReturnsView: React.FC<ReturnsViewProps> = ({
                       <Printer className="w-3 h-3" />
                       {t('Print')}
                     </button>
+                    {canEdit('returns') && (
+                      <button
+                        type="button"
+                        onClick={() => onEditCreditNote(r)}
+                        className="text-slate-600 hover:text-slate-800 font-semibold hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                      >
+                        <Edit2 className="w-3 h-3" />
+                        {t('Edit')}
+                      </button>
+                    )}
                     {canDelete('returns') && (
                       <button
                         type="button"
-                        onClick={() => deleteReturnInvoice(r)}
+                        onClick={() => setPendingDelete({ kind: 'creditNote', doc: r })}
                         className="text-rose-600 hover:text-rose-800 font-semibold hover:underline cursor-pointer"
                       >
                         {t('Del')}
@@ -576,6 +630,23 @@ export const ReturnsView: React.FC<ReturnsViewProps> = ({
           </table>
         </div>
       </div>
+
+      <ConfirmDialog
+        preview={
+          pendingDelete
+            ? describeDeleteImpact(pendingDelete.kind, pendingDelete.doc, db, t)
+            : null
+        }
+        onClose={() => setPendingDelete(null)}
+        onConfirm={() => {
+          if (!pendingDelete) return;
+          if (pendingDelete.kind === 'returnSlip') {
+            deleteReturnSlip(pendingDelete.doc);
+          } else {
+            deleteReturnInvoice(pendingDelete.doc);
+          }
+        }}
+      />
     </div>
   );
 };

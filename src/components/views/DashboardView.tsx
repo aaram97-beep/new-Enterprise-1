@@ -18,7 +18,6 @@ import {
   resolveAccountType,
 } from '../../utils/accountRoles';
 import {
-  Receipt,
   TrendingUp,
   Package,
   CreditCard,
@@ -152,7 +151,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenPayment, onO
               <span className="text-[11px] font-semibold uppercase tracking-wider">
                 {t('Accounts Receivable')}
               </span>
-              <Receipt className="w-4 h-4 text-rose-500 shrink-0" />
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="w-4 h-4 text-rose-500 shrink-0"
+                aria-hidden="true"
+              >
+                <ellipse cx="10.5" cy="12" rx="6.5" ry="8.5" />
+                <ellipse cx="10.5" cy="12" rx="3.2" ry="4.5" />
+                <path d="M10.5 3.5h3c3.59 0 6.5 3.81 6.5 8.5s-2.91 8.5-6.5 8.5h-3" />
+              </svg>
             </div>
             <div className="text-lg sm:text-xl font-bold text-rose-600 flex flex-wrap items-baseline gap-x-1.5 tabular-nums break-words">
               <span>{fmt(ar)}</span>

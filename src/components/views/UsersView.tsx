@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { useIMS } from '../../context/IMSContext';
 import { Plus, Edit2, Trash2, RotateCcw, Archive } from 'lucide-react';
+import { ConfirmDialog } from '../common/ConfirmDialog';
+import { describeDeleteImpact } from '../../utils/deleteImpact';
 import type { User } from '../../types';
 
 interface UsersViewProps {
@@ -11,6 +13,7 @@ interface UsersViewProps {
 export const UsersView: React.FC<UsersViewProps> = ({ onNewUser, onEditUser }) => {
   const { db, saveUser, deleteUser, session, t } = useIMS();
   const [showDeleted, setShowDeleted] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<User | null>(null);
 
   const branchName = (id: string) => (db.branches.find((b) => b.id === id) || {}).name || id;
 
@@ -127,7 +130,7 @@ export const UsersView: React.FC<UsersViewProps> = ({ onNewUser, onEditUser }) =
                   {u.id !== session?.id && (
                     <button
                       type="button"
-                      onClick={() => void deleteUser(u)}
+                      onClick={() => setPendingDelete(u)}
                       className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Trash2 className="w-3 h-3" />
@@ -216,7 +219,7 @@ export const UsersView: React.FC<UsersViewProps> = ({ onNewUser, onEditUser }) =
                       {u.id !== session?.id && (
                         <button
                           type="button"
-                          onClick={() => void deleteUser(u)}
+                          onClick={() => setPendingDelete(u)}
                           className="text-rose-600 hover:text-rose-800 font-semibold hover:underline cursor-pointer"
                         >
                           {t('Del')}
@@ -230,6 +233,18 @@ export const UsersView: React.FC<UsersViewProps> = ({ onNewUser, onEditUser }) =
           </tbody>
         </table>
       </div>
+
+      <ConfirmDialog
+        isOpen={Boolean(pendingDelete)}
+        onClose={() => setPendingDelete(null)}
+        preview={pendingDelete ? describeDeleteImpact('user', pendingDelete, db, t, session?.id) : null}
+        onConfirm={() => {
+          if (pendingDelete) {
+            void deleteUser(pendingDelete);
+            setPendingDelete(null);
+          }
+        }}
+      />
     </div>
   );
 };

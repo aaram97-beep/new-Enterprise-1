@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useIMS } from '../../context/IMSContext';
 import { Modal } from '../common/Modal';
 import { AutoCompleteBox } from '../common/AutoCompleteBox';
@@ -36,6 +36,7 @@ import { Plus, Trash2 } from 'lucide-react';
 interface PaymentModalProps {
   isOpen: boolean;
   onClose: () => void;
+  payment?: Payment | null;
   initialCustomer?: string | null;
   initialDirection?: 'in' | 'out';
   initialAmount?: number;
@@ -55,6 +56,7 @@ interface PaymentAllocationLine {
 export const PaymentModal: React.FC<PaymentModalProps> = ({
   isOpen,
   onClose,
+  payment = null,
   initialCustomer = null,
   initialDirection = 'in',
   initialAmount = 0,
@@ -63,6 +65,14 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   initialDocId,
 }) => {
   const { db, branchId, confirmPayment, saveCheck, canAccess, nextNo, toastMsg, t } = useIMS();
+  const isEdit = Boolean(payment?.id);
+  const evalDb = useMemo(
+    () =>
+      isEdit && payment
+        ? { ...db, payments: db.payments.filter((p) => p.id !== payment.id) }
+        : db,
+    [db, isEdit, payment]
+  );
   const baseCurrency = resolveBaseCurrency(db);
   const canUseChecks = canAccess('checks');
   const [dir, setDir] = useState<'in' | 'out'>(initialDirection);
@@ -87,75 +97,146 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const chequesAccount = db.accounts.find((a) => a.type === 'cheques');
 
   useEffect(() => {
-    if (isOpen) {
-      setDir(initialDirection);
-      setCustomerId(initialCustomer);
-      setDisc(0);
-      setDate(todayStr());
-      setMethod('cash');
-      setNote(initialNote);
+    if (!isOpen) return;
 
-      setCheckNo('');
+    if (payment && payment.id) {
+      const m = payment.method || 'cash';
+      setDir(payment.dir === 'out' ? 'out' : 'in');
+      setCustomerId(payment.customerId || null);
+      setDisc(payment.disc || 0);
+      setDate(payment.date || todayStr());
+      setMethod(m);
+
+      const rawNote = payment.note || '';
+      const chkMatch = rawNote.match(/(?:\s*•\s*)?(?:Check No|رقم الشيك):\s*([^\s•]+)\s*$/i);
+      if (m === 'check' && chkMatch) {
+        setCheckNo(chkMatch[1]);
+        setNote(rawNote.slice(0, chkMatch.index).trim());
+      } else {
+        setCheckNo('');
+        setNote(rawNote);
+      }
       setCheckDrawerType('bank');
       setBankOrOfficer('');
       setCheckDueDate(addDays(todayStr(), 30));
 
-      const defaultAcc =
-        db.accounts.find((a) => a.type === 'cashbox' && a.branchId === branchId) ||
-        db.accounts.find((a) => a.type === 'cashbox') ||
-        db.accounts[0];
-      if (defaultAcc) setAccountId(defaultAcc.id);
-
-      // Pre-select document if opened directly for an invoice / intake / service receipt
-      let preselectedDocKey = initialDocId || '';
-      if (!preselectedDocKey && initialCustomer && initialNote) {
-        const match = initialNote.match(/For\s+([^\s]+)/i);
-        if (match) {
-          const docNo = match[1].toUpperCase();
-          const pool =
-            initialDirection === 'in'
-              ? db.invoices
-              : [...db.intakes, ...(db.serviceReceipts || [])];
-          const found = pool.find((d) => (d.no || '').toUpperCase() === docNo);
-          if (found) {
-            preselectedDocKey = found.id;
-          }
-        }
+      const hasValidAcc = Boolean(
+        payment.accountId && db.accounts.some((a) => a.id === payment.accountId)
+      );
+      if (hasValidAcc) {
+        setAccountId(payment.accountId!);
+      } else if (m === 'cash') {
+        const defCash =
+          db.accounts.find((a) => a.type === 'cashbox' && a.branchId === (payment.branchId || branchId)) ||
+          db.accounts.find((a) => a.type === 'cashbox') ||
+          db.accounts[0];
+        setAccountId(defCash ? defCash.id : '');
+      } else if (m === 'bank') {
+        const defBank = db.accounts.find((a) => a.type === 'bank');
+        setAccountId(defBank ? defBank.id : '');
+      } else if (m === 'check') {
+        const defCheq = db.accounts.find((a) => a.type === 'cheques');
+        setAccountId(defCheq ? defCheq.id : '');
+      } else {
+        setAccountId('');
       }
 
-      let initForeignAmount: number | '' = '';
-      let initRate = '';
-      let initBaseAmount: number | '' = initialAmount > 0 ? initialAmount : '';
-
-      if (preselectedDocKey && initialDirection === 'out') {
-        const foundIntake = db.intakes.find((i) => i.id === preselectedDocKey);
-        const foundService = (db.serviceReceipts || []).find((s) => s.id === preselectedDocKey);
-        const fxDoc = foundIntake || foundService;
-        if (fxDoc && isForeignIntake(fxDoc, baseCurrency)) {
-          const bRate = intakeExchangeRate(fxDoc, baseCurrency);
-          const fBal = foundIntake
-            ? intakeForeignBalance(db, foundIntake)
-            : serviceReceiptForeignBalance(db, foundService!);
-          initRate = String(bRate);
-          if (initialAmount > 0) {
-            initForeignAmount = fBal > 0.005 ? fBal : r2(initialAmount / bRate);
-            initBaseAmount = r2(Number(initForeignAmount) * bRate);
-          }
-        }
-      }
-
-      setLines([
-        {
+      const allocs = payment.allocs || [];
+      const mapped: PaymentAllocationLine[] = allocs.map((a) => ({
+        id: uid(),
+        docKey: a.type === 'opening' ? 'opening' : a.docId,
+        amount: r2(+a.amount || 0),
+        foreignAmount: a.foreignAmount != null ? r2(+a.foreignAmount) : '',
+        exchangeRate: a.exchangeRate != null ? String(a.exchangeRate) : '',
+      }));
+      const allocSum = r2(allocs.reduce((sum, a) => sum + (+a.amount || 0), 0));
+      const expectedGross = r2((+payment.amount || 0) + (+payment.disc || 0));
+      const unalloc = r2(expectedGross - allocSum);
+      if (unalloc > 0.005) {
+        mapped.push({
           id: uid(),
-          docKey: preselectedDocKey,
-          amount: initBaseAmount,
-          foreignAmount: initForeignAmount,
-          exchangeRate: initRate,
-        },
-      ]);
+          docKey: '',
+          amount: unalloc,
+          foreignAmount: '',
+          exchangeRate: '',
+        });
+      }
+      setLines(
+        mapped.length > 0
+          ? mapped
+          : [{ id: uid(), docKey: '', amount: '', foreignAmount: '', exchangeRate: '' }]
+      );
+      return;
     }
+
+    setDir(initialDirection);
+    setCustomerId(initialCustomer);
+    setDisc(0);
+    setDate(todayStr());
+    setMethod('cash');
+    setNote(initialNote);
+
+    setCheckNo('');
+    setCheckDrawerType('bank');
+    setBankOrOfficer('');
+    setCheckDueDate(addDays(todayStr(), 30));
+
+    const defaultAcc =
+      db.accounts.find((a) => a.type === 'cashbox' && a.branchId === branchId) ||
+      db.accounts.find((a) => a.type === 'cashbox') ||
+      db.accounts[0];
+    if (defaultAcc) setAccountId(defaultAcc.id);
+
+    // Pre-select document if opened directly for an invoice / intake / service receipt
+    let preselectedDocKey = initialDocId || '';
+    if (!preselectedDocKey && initialCustomer && initialNote) {
+      const match = initialNote.match(/For\s+([^\s]+)/i);
+      if (match) {
+        const docNo = match[1].toUpperCase();
+        const pool =
+          initialDirection === 'in'
+            ? db.invoices
+            : [...db.intakes, ...(db.serviceReceipts || [])];
+        const found = pool.find((d) => (d.no || '').toUpperCase() === docNo);
+        if (found) {
+          preselectedDocKey = found.id;
+        }
+      }
+    }
+
+    let initForeignAmount: number | '' = '';
+    let initRate = '';
+    let initBaseAmount: number | '' = initialAmount > 0 ? initialAmount : '';
+
+    if (preselectedDocKey && initialDirection === 'out') {
+      const foundIntake = db.intakes.find((i) => i.id === preselectedDocKey);
+      const foundService = (db.serviceReceipts || []).find((s) => s.id === preselectedDocKey);
+      const fxDoc = foundIntake || foundService;
+      if (fxDoc && isForeignIntake(fxDoc, baseCurrency)) {
+        const bRate = intakeExchangeRate(fxDoc, baseCurrency);
+        const fBal = foundIntake
+          ? intakeForeignBalance(evalDb, foundIntake)
+          : serviceReceiptForeignBalance(evalDb, foundService!);
+        initRate = String(bRate);
+        if (initialAmount > 0) {
+          initForeignAmount = fBal > 0.005 ? fBal : r2(initialAmount / bRate);
+          initBaseAmount = r2(Number(initForeignAmount) * bRate);
+        }
+      }
+    }
+
+    setLines([
+      {
+        id: uid(),
+        docKey: preselectedDocKey,
+        amount: initBaseAmount,
+        foreignAmount: initForeignAmount,
+        exchangeRate: initRate,
+      },
+    ]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    payment,
     initialCustomer,
     initialDirection,
     initialAmount,
@@ -186,7 +267,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const selectedCustomer = db.customers.find((c) => c.id === customerId);
   const nativePayables =
     dir === 'out' && selectedCustomer
-      ? supplierNativeBalances(db, selectedCustomer.id).filter((b) => b.isForeign)
+      ? supplierNativeBalances(evalDb, selectedCustomer.id).filter((b) => b.isForeign)
       : [];
 
   // Available open documents and opening balance for the selected customer
@@ -208,7 +289,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     }[] = [];
 
     // 1. Opening balance debt (if any remains)
-    const openRem = openingBalanceRemaining(db, selectedCustomer);
+    const openRem = openingBalanceRemaining(evalDb, selectedCustomer);
     if (openRem > 0.005) {
       docs.push({
         id: 'opening',
@@ -223,7 +304,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     if (dir === 'in') {
       db.invoices.forEach((s) => {
         if (s.customerId === customerId) {
-          const b = invBalance(db, s);
+          const b = invBalance(evalDb, s);
           if (b > 0.005) {
             docs.push({
               id: s.id,
@@ -240,8 +321,8 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
       db.intakes.forEach((p) => {
         if (p.providerId === customerId) {
           const isForeign = isForeignIntake(p, baseCurrency);
-          const fBal = intakeForeignBalance(db, p);
-          const bBal = intakeBalance(db, p);
+          const fBal = intakeForeignBalance(evalDb, p);
+          const bBal = intakeBalance(evalDb, p);
           if ((isForeign ? fBal : bBal) > 0.005) {
             const cur = intakeCurrency(p, baseCurrency);
             const bRate = intakeExchangeRate(p, baseCurrency);
@@ -267,8 +348,8 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
       (db.serviceReceipts || []).forEach((sr) => {
         if (sr.providerId === customerId) {
           const isForeign = isForeignIntake(sr, baseCurrency);
-          const fBal = serviceReceiptForeignBalance(db, sr);
-          const bBal = serviceReceiptBalance(db, sr);
+          const fBal = serviceReceiptForeignBalance(evalDb, sr);
+          const bBal = serviceReceiptBalance(evalDb, sr);
           if ((isForeign ? fBal : bBal) > 0.005) {
             const cur = intakeCurrency(sr, baseCurrency);
             const bRate = intakeExchangeRate(sr, baseCurrency);
@@ -502,7 +583,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         toastMsg(t('Permission denied'), 'error');
         return;
       }
-      if (!checkNo.trim()) {
+      if (!isEdit && !checkNo.trim()) {
         toastMsg(t('Please enter check number'), 'error');
         return;
       }
@@ -581,9 +662,10 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         ? `${note ? note + ' • ' : ''}${t('Check No')}: ${checkNo.trim()}`
         : note;
 
+    const targetBranchId = payment?.branchId || branchId;
     const rec: Payment = {
-      id: uid(),
-      no: nextNo(branchId, 'PAY'),
+      id: payment?.id || uid(),
+      no: payment?.no || nextNo(targetBranchId, 'PAY'),
       date: date || todayStr(),
       customerId,
       amount: netPayment,
@@ -592,14 +674,14 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
       note: paymentNote,
       dir,
       allocs,
-      branchId,
+      branchId: targetBranchId,
       accountId: finalAccountId,
     };
 
     confirmPayment(rec);
 
-    // If method is check and this is Payment in, automatically create the check in Checks
-    if (canUseChecks && method === 'check' && dir === 'in' && checkNo.trim()) {
+    // If method is check and this is a new Payment in, automatically create the check in Checks
+    if (!isEdit && canUseChecks && method === 'check' && dir === 'in' && checkNo.trim()) {
       const bankLabel =
         checkDrawerType === 'officer'
           ? (bankOrOfficer.trim() ? `${t('Gov Officer / Disbursing Entity')}: ${bankOrOfficer.trim()}` : t('Gov Officer / Disbursing Entity'))
@@ -607,7 +689,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 
       const checkRec: CheckDoc = {
         id: uid(),
-        no: nextNo(branchId, 'CHK'),
+        no: nextNo(targetBranchId, 'CHK'),
         customerId,
         checkNo: checkNo.trim(),
         bank: bankLabel,
@@ -628,7 +710,13 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={dir === 'out' ? t('Payment out') : t('Payment in')}
+      title={
+        isEdit
+          ? `${dir === 'out' ? t('Edit Payment out') : t('Edit Payment in')} • ${payment?.no || ''}`
+          : dir === 'out'
+          ? t('Payment out')
+          : t('Payment in')
+      }
       maxWidth="max-w-2xl"
     >
       <div className="space-y-4">
@@ -686,7 +774,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 {selectedCustomer.name} • {t('current balance')}
               </span>
               <b className="font-mono text-slate-900">
-                {fmtWithCurrency(custBalance(db, selectedCustomer), baseCurrency)}
+                {fmtWithCurrency(custBalance(evalDb, selectedCustomer), baseCurrency)}
               </b>
             </div>
             {nativePayables.length > 0 && (
@@ -1148,7 +1236,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
             onClick={handleSave}
             className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-md shadow-emerald-500/20 cursor-pointer"
           >
-            {t('Record Payment')}
+            {isEdit ? t('Update Payment') : t('Record Payment')}
           </button>
         </div>
       </div>

@@ -227,7 +227,7 @@
     },
     "ReturnInvoice": {
       "title": "ReturnInvoice",
-      "description": "Credit note issued against a return slip.",
+      "description": "Credit note issued against a return slip (empty returnSlipId allowed for restored husks).",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
@@ -235,7 +235,7 @@
         "date": { "type": "string" },
         "customerId": { "type": "string" },
         "branchId": { "type": "string" },
-        "returnSlipId": { "type": "string" },
+        "returnSlipId": { "type": "string", "maxLength": 128 },
         "note": { "type": "string" },
         "lines": { "type": "array" },
         "total": { "type": "number" },
@@ -480,6 +480,33 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ts", "user", "action", "details", "createdAt", "updatedAt"]
+    },
+    "DeletedRecord": {
+      "title": "DeletedRecord",
+      "description": "Permanent archive of deleted records supporting zero-impact empty husk restoration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "entityType": {
+          "type": "string",
+          "enum": ["invoice", "delivery", "returnSlip", "creditNote", "intake", "serviceReceipt", "arrival", "payment", "check", "barter", "expense", "item", "customer", "account", "branch", "user"]
+        },
+        "originalId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "docNo": { "type": "string", "maxLength": 64 },
+        "label": { "type": "string", "maxLength": 200 },
+        "branchId": { "type": ["string", "null"] },
+        "accessScope": { "type": "string", "maxLength": 128 },
+        "deletedAt": { "type": "integer" },
+        "deletedBy": { "type": "string", "maxLength": 160 },
+        "amount": { "type": "number" },
+        "summary": { "type": "string", "maxLength": 500 },
+        "snapshot": { "type": "object" },
+        "huskRestoredAt": { "type": ["integer", "null"] },
+        "huskRestoredBy": { "type": ["string", "null"], "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "entityType", "originalId", "docNo", "label", "branchId", "accessScope", "deletedAt", "deletedBy", "amount", "summary", "snapshot", "huskRestoredAt", "huskRestoredBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -506,6 +533,7 @@
     "/adjusts/{adjustId}": { "schema": { "$ref": "#/entities/StockAdjust" }, "description": "Inventory adjustment log." },
     "/moneyMoves/{moveId}": { "schema": { "$ref": "#/entities/MoneyMove" }, "description": "Account-to-account money transfers." },
     "/expenses/{expenseId}": { "schema": { "$ref": "#/entities/Expense" }, "description": "Operating expenses." },
-    "/audit/{auditId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "System audit log entries." }
+    "/audit/{auditId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "System audit log entries." },
+    "/deletedRecords/{recordId}": { "schema": { "$ref": "#/entities/DeletedRecord" }, "description": "Deleted records archive for audit and empty husk restoration." }
   }
 }

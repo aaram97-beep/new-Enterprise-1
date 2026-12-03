@@ -62,6 +62,13 @@ service cloud.firestore {
         (!('report_audit' in userDoc().perms) || userDoc().perms.report_audit == true);
     }
 
+    function canRestoreDeleted() {
+      return isActiveUser() &&
+        hasPerm('reports') &&
+        hasPerm('report_deleted') &&
+        hasPerm('restore_deleted');
+    }
+
     function inBranch(branchId) {
       return isActiveUser() &&
         branchId is string &&
@@ -327,7 +334,7 @@ service cloud.firestore {
         isValidStr(data.date, 32) &&
         isValidId(data.customerId) &&
         isValidId(data.branchId) &&
-        isValidId(data.returnSlipId) &&
+        (data.returnSlipId == '' || isValidId(data.returnSlipId)) &&
         isValidOptStr(data, 'note', 1000) &&
         isValidList(data.lines, 500) &&
         isValidNum(data.total) &&
@@ -523,6 +530,48 @@ service cloud.firestore {
         hasTimestamps(data);
     }
 
+    function isValidDeletedRecord(data, id) {
+      return data.keys().hasAll([
+          'id', 'entityType', 'originalId', 'docNo', 'label', 'branchId',
+          'accessScope', 'deletedAt', 'deletedBy', 'amount', 'summary',
+          'snapshot', 'huskRestoredAt', 'huskRestoredBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'entityType', 'originalId', 'docNo', 'label', 'branchId',
+          'accessScope', 'deletedAt', 'deletedBy', 'amount', 'summary',
+          'snapshot', 'huskRestoredAt', 'huskRestoredBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id == id &&
+        data.entityType in [
+          'invoice', 'delivery', 'returnSlip', 'creditNote', 'intake',
+          'serviceReceipt', 'arrival', 'payment', 'check', 'barter',
+          'expense', 'item', 'customer', 'account', 'branch', 'user'
+        ] &&
+        isValidId(data.originalId) &&
+        isValidStr(data.docNo, 64) &&
+        isValidStr(data.label, 200) &&
+        (data.branchId == null || isValidId(data.branchId)) &&
+        isValidId(data.accessScope) &&
+        (
+          ((data.entityType in ['branch', 'user']) && data.accessScope == '__admin__') ||
+          (
+            !(data.entityType in ['branch', 'user']) &&
+            (
+              (data.branchId == null && data.accessScope == '__global__') ||
+              (data.branchId is string && data.accessScope == data.branchId)
+            )
+          )
+        ) &&
+        data.deletedAt is int &&
+        isValidStr(data.deletedBy, 160) &&
+        isValidNum(data.amount) &&
+        isValidStr(data.summary, 500) &&
+        data.snapshot is map &&
+        (data.huskRestoredAt == null || data.huskRestoredAt is int) &&
+        (data.huskRestoredBy == null || isValidStr(data.huskRestoredBy, 160)) &&
+        hasTimestamps(data);
+    }
+
     // 1. Settings singleton
     match /settings/{settingId} {
       allow get: if isActiveUser() && settingId == 'main';
@@ -610,7 +659,7 @@ service cloud.firestore {
     match /accounts/{accountId} {
       allow get, list: if isAdmin() || hasPerm('expenses') || hasPerm('ledger') || hasPerm('sales') || hasPerm('purchasing') || hasPerm('checks') || hasPerm('reports');
       allow create: if isValidId(accountId) &&
-        (isAdmin() || hasPerm('ledger') || hasPerm('edit_money')) &&
+        (isAdmin() || hasPerm('ledger') || hasPerm('edit_money') || (canRestoreDeleted() && incoming().opening == 0)) &&
         isValidAccount(incoming(), accountId) &&
         isCreateTimestampValid();
       allow update: if isValidId(accountId) &&
@@ -624,7 +673,7 @@ service cloud.firestore {
     match /customers/{customerId} {
       allow get, list: if isAdmin() || hasPerm('customers') || hasPerm('sales') || hasPerm('purchasing') || hasPerm('ledger') || hasPerm('barter') || hasPerm('checks') || hasPerm('reports');
       allow create: if isValidId(customerId) &&
-        (isAdmin() || hasPerm('customers') || hasPerm('edit_customers') || hasPerm('data')) &&
+        (isAdmin() || hasPerm('customers') || hasPerm('edit_customers') || hasPerm('data') || (canRestoreDeleted() && incoming().openingBalance == 0)) &&
         isValidCustomer(incoming(), customerId) &&
         isCreateTimestampValid();
       allow update: if isValidId(customerId) &&
@@ -638,7 +687,7 @@ service cloud.firestore {
     match /items/{itemId} {
       allow get, list: if isAdmin() || hasPerm('inventory') || hasPerm('sales') || hasPerm('purchasing') || hasPerm('transfers') || hasPerm('disposals') || hasPerm('barter') || hasPerm('reports');
       allow create: if isValidId(itemId) &&
-        (isAdmin() || hasPerm('inventory') || hasPerm('edit_inventory') || hasPerm('data')) &&
+        (isAdmin() || hasPerm('inventory') || hasPerm('edit_inventory') || hasPerm('data') || (canRestoreDeleted() && incoming().cost == 0 && incoming().price == 0)) &&
         isValidItem(incoming(), itemId) &&
         isCreateTimestampValid();
       allow update: if isValidId(itemId) &&
@@ -694,7 +743,11 @@ service cloud.firestore {
       allow create: if isValidId(invoiceId) &&
         isValidInvoice(incoming(), invoiceId) &&
         isCreateTimestampValid() &&
-        (isAdmin() || (hasPerm('sales') && inBranch(incoming().branchId)));
+        (
+          isAdmin() ||
+          (hasPerm('sales') && inBranch(incoming().branchId)) ||
+          (canRestoreDeleted() && inBranch(incoming().branchId) && incoming().lines.size() == 0 && incoming().total == 0)
+        );
       allow update: if isValidId(invoiceId) &&
         isValidInvoice(incoming(), invoiceId) &&
         isUpdateMetaValid(invoiceId) &&
@@ -716,7 +769,11 @@ service cloud.firestore {
       allow create: if isValidId(deliveryId) &&
         isValidDelivery(incoming(), deliveryId) &&
         isCreateTimestampValid() &&
-        (isAdmin() || (hasPerm('sales') && inBranch(incoming().branchId)));
+        (
+          isAdmin() ||
+          (hasPerm('sales') && inBranch(incoming().branchId)) ||
+          (canRestoreDeleted() && inBranch(incoming().branchId) && incoming().lines.size() == 0)
+        );
       allow update: if isValidId(deliveryId) &&
         isValidDelivery(incoming(), deliveryId) &&
         isUpdateMetaValid(deliveryId) &&
@@ -738,7 +795,11 @@ service cloud.firestore {
       allow create: if isValidId(slipId) &&
         isValidReturnSlip(incoming(), slipId) &&
         isCreateTimestampValid() &&
-        (isAdmin() || (hasPerm('sales') && inBranch(incoming().branchId)));
+        (
+          isAdmin() ||
+          (hasPerm('sales') && inBranch(incoming().branchId)) ||
+          (canRestoreDeleted() && inBranch(incoming().branchId) && incoming().lines.size() == 0)
+        );
       allow update: if isValidId(slipId) &&
         isValidReturnSlip(incoming(), slipId) &&
         isUpdateMetaValid(slipId) &&
@@ -760,7 +821,11 @@ service cloud.firestore {
       allow create: if isValidId(creditNoteId) &&
         isValidReturnInvoice(incoming(), creditNoteId) &&
         isCreateTimestampValid() &&
-        (isAdmin() || (hasPerm('sales') && inBranch(incoming().branchId)));
+        (
+          isAdmin() ||
+          (hasPerm('sales') && inBranch(incoming().branchId)) ||
+          (canRestoreDeleted() && inBranch(incoming().branchId) && incoming().lines.size() == 0 && incoming().total == 0)
+        );
       allow update: if isValidId(creditNoteId) &&
         isValidReturnInvoice(incoming(), creditNoteId) &&
         isUpdateMetaValid(creditNoteId) &&
@@ -774,7 +839,11 @@ service cloud.firestore {
       allow create: if isValidId(intakeId) &&
         isValidIntake(incoming(), intakeId) &&
         isCreateTimestampValid() &&
-        (isAdmin() || (hasPerm('purchasing') && inBranch(incoming().branchId)));
+        (
+          isAdmin() ||
+          (hasPerm('purchasing') && inBranch(incoming().branchId)) ||
+          (canRestoreDeleted() && inBranch(incoming().branchId) && incoming().lines.size() == 0 && incoming().total == 0)
+        );
       allow update: if isValidId(intakeId) &&
         isValidIntake(incoming(), intakeId) &&
         isUpdateMetaValid(intakeId) &&
@@ -796,7 +865,11 @@ service cloud.firestore {
       allow create: if isValidId(arrivalId) &&
         isValidArrival(incoming(), arrivalId) &&
         isCreateTimestampValid() &&
-        (isAdmin() || (hasPerm('purchasing') && inBranch(incoming().branchId)));
+        (
+          isAdmin() ||
+          (hasPerm('purchasing') && inBranch(incoming().branchId)) ||
+          (canRestoreDeleted() && inBranch(incoming().branchId) && incoming().lines.size() == 0)
+        );
       allow update: if isValidId(arrivalId) &&
         isValidArrival(incoming(), arrivalId) &&
         isUpdateMetaValid(arrivalId) &&
@@ -818,7 +891,11 @@ service cloud.firestore {
       allow create: if isValidId(serviceReceiptId) &&
         isValidServiceReceipt(incoming(), serviceReceiptId) &&
         isCreateTimestampValid() &&
-        (isAdmin() || (hasPerm('purchasing') && inBranch(incoming().branchId)));
+        (
+          isAdmin() ||
+          (hasPerm('purchasing') && inBranch(incoming().branchId)) ||
+          (canRestoreDeleted() && inBranch(incoming().branchId) && incoming().lines.size() == 0 && incoming().total == 0)
+        );
       allow update: if isValidId(serviceReceiptId) &&
         isValidServiceReceipt(incoming(), serviceReceiptId) &&
         isUpdateMetaValid(serviceReceiptId) &&
@@ -840,7 +917,11 @@ service cloud.firestore {
       allow create: if isValidId(paymentId) &&
         isValidPayment(incoming(), paymentId) &&
         isCreateTimestampValid() &&
-        (isAdmin() || (hasPerm('ledger') && inBranch(incoming().branchId)));
+        (
+          isAdmin() ||
+          (hasPerm('ledger') && inBranch(incoming().branchId)) ||
+          (canRestoreDeleted() && inBranch(incoming().branchId) && incoming().amount == 0 && incoming().disc == 0 && incoming().allocs.size() == 0)
+        );
       allow update: if isValidId(paymentId) &&
         isValidPayment(incoming(), paymentId) &&
         isUpdateMetaValid(paymentId) &&
@@ -862,7 +943,12 @@ service cloud.firestore {
       allow create: if isValidId(checkId) &&
         isValidCheck(incoming(), checkId) &&
         isCreateTimestampValid() &&
-        (isAdmin() || hasPerm('checks') || hasPerm('ledger'));
+        (
+          isAdmin() ||
+          hasPerm('checks') ||
+          hasPerm('ledger') ||
+          (canRestoreDeleted() && incoming().amount == 0 && incoming().payouts.size() == 0)
+        );
       allow update: if isValidId(checkId) &&
         isValidCheck(incoming(), checkId) &&
         isUpdateMetaValid(checkId) &&
@@ -946,7 +1032,11 @@ service cloud.firestore {
       allow create: if isValidId(barterId) &&
         isValidBarter(incoming(), barterId) &&
         isCreateTimestampValid() &&
-        (isAdmin() || (hasPerm('barter') && hasPerm('edit_barter') && inBranch(incoming().branchId)));
+        (
+          isAdmin() ||
+          (hasPerm('barter') && hasPerm('edit_barter') && inBranch(incoming().branchId)) ||
+          (canRestoreDeleted() && inBranch(incoming().branchId) && incoming().giveLines.size() == 0 && incoming().recvLines.size() == 0 && incoming().loss == 0)
+        );
       allow update: if isValidId(barterId) &&
         isValidBarter(incoming(), barterId) &&
         isUpdateMetaValid(barterId) &&
@@ -995,7 +1085,8 @@ service cloud.firestore {
         isCreateTimestampValid() &&
         (
           isAdmin() ||
-          ((hasPerm('expenses') || hasPerm('ledger') || hasPerm('edit_expenses')) && ('branchId' in incoming()) && inBranch(incoming().branchId))
+          ((hasPerm('expenses') || hasPerm('ledger') || hasPerm('edit_expenses')) && ('branchId' in incoming()) && inBranch(incoming().branchId)) ||
+          (canRestoreDeleted() && ('branchId' in incoming()) && inBranch(incoming().branchId) && incoming().amount == 0)
         );
       allow update: if isValidId(expenseId) &&
         isValidExpense(incoming(), expenseId) &&
@@ -1023,6 +1114,56 @@ service cloud.firestore {
         isCreateTimestampValid();
       allow update: if false;
       allow delete: if isAdmin() && isValidId(auditId);
+    }
+
+    // 24. Deleted Records Archive (audit log & empty husk restoration)
+    match /deletedRecords/{recordId} {
+      allow get, list: if isAdmin() || (
+        hasPerm('reports') &&
+        hasPerm('report_deleted') &&
+        (existing().accessScope == '__global__' || inBranch(existing().accessScope))
+      );
+      allow create: if isValidId(recordId) &&
+        isValidDeletedRecord(incoming(), recordId) &&
+        isCreateTimestampValid() &&
+        (
+          incoming().huskRestoredAt == null ||
+          (incoming().huskRestoredAt is int && (isAdmin() || canRestoreDeleted()))
+        ) &&
+        (
+          isAdmin() ||
+          (
+            (
+              hasPerm('delete_invoices') || hasPerm('delete_deliveries') ||
+              hasPerm('delete_returns') || hasPerm('delete_buying') ||
+              hasPerm('delete_payments') || hasPerm('delete_money') ||
+              hasPerm('delete_expenses') || hasPerm('delete_barter') ||
+              hasPerm('delete_checks') || hasPerm('delete_inventory') ||
+              hasPerm('delete_customers')
+            ) &&
+            incoming().accessScope != '__admin__' &&
+            (incoming().accessScope == '__global__' || inBranch(incoming().accessScope))
+          )
+        );
+      allow update: if isValidId(recordId) &&
+        isValidDeletedRecord(incoming(), recordId) &&
+        isUpdateMetaValid(recordId) &&
+        existing().huskRestoredAt == null &&
+        incoming().huskRestoredAt is int &&
+        incoming().huskRestoredBy is string &&
+        incoming().entityType == existing().entityType &&
+        incoming().originalId == existing().originalId &&
+        incoming().accessScope == existing().accessScope &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['huskRestoredAt', 'huskRestoredBy', 'updatedAt']) &&
+        (
+          isAdmin() ||
+          (
+            canRestoreDeleted() &&
+            existing().accessScope != '__admin__' &&
+            (existing().accessScope == '__global__' || inBranch(existing().accessScope))
+          )
+        );
+      allow delete: if false;
     }
   }
 }

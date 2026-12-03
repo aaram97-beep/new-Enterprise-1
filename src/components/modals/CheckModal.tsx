@@ -84,7 +84,7 @@ export const CheckModal: React.FC<CheckModalProps> = ({ isOpen, onClose, check }
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={t('Receive Check')}
+      title={check.id ? `${t('Edit Check')} • ${check.no || check.checkNo || ''}` : t('Receive Check')}
       maxWidth="max-w-lg"
     >
       <div className="space-y-4 text-xs">

@@ -1,9 +1,11 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useIMS } from '../../context/IMSContext';
 import { fmtDate } from '../../utils/formatters';
 import { printDocument } from '../../utils/printService';
 import { exportCSV } from '../../utils/exportImport';
 import { Plus, Download, Printer, CheckCircle2, XCircle } from 'lucide-react';
+import { ConfirmDialog } from '../common/ConfirmDialog';
+import { describeCancelAction } from '../../utils/deleteImpact';
 import type { Transfer } from '../../types';
 
 interface TransfersViewProps {
@@ -12,6 +14,7 @@ interface TransfersViewProps {
 
 export const TransfersView: React.FC<TransfersViewProps> = ({ onNewTransfer }) => {
   const { db, receiveTransfer, cancelTransfer, sessionUser, t, canDelete, canEdit } = useIMS();
+  const [pendingCancel, setPendingCancel] = useState<Transfer | null>(null);
 
   const branchName = (id: string) => (db.branches.find((b) => b.id === id) || {}).name || '—';
   const itemName = (id: string) => (db.items.find((i) => i.id === id) || {}).name || '—';
@@ -131,7 +134,7 @@ export const TransfersView: React.FC<TransfersViewProps> = ({ onNewTransfer }) =
                 {(canDelete('transfers') || canEdit('transfers')) && tr.status !== 'completed' && (
                   <button
                     type="button"
-                    onClick={() => cancelTransfer(tr)}
+                    onClick={() => setPendingCancel(tr)}
                     className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold inline-flex items-center gap-1 cursor-pointer"
                   >
                     <XCircle className="w-3.5 h-3.5" />
@@ -215,7 +218,7 @@ export const TransfersView: React.FC<TransfersViewProps> = ({ onNewTransfer }) =
                     {(canDelete('transfers') || canEdit('transfers')) && tr.status !== 'completed' && (
                       <button
                         type="button"
-                        onClick={() => cancelTransfer(tr)}
+                        onClick={() => setPendingCancel(tr)}
                         className="text-rose-600 hover:text-rose-800 font-semibold hover:underline inline-flex items-center gap-0.5 cursor-pointer"
                       >
                         <XCircle className="w-3.5 h-3.5" />
@@ -236,6 +239,18 @@ export const TransfersView: React.FC<TransfersViewProps> = ({ onNewTransfer }) =
           </tbody>
         </table>
       </div>
+
+      <ConfirmDialog
+        isOpen={Boolean(pendingCancel)}
+        onClose={() => setPendingCancel(null)}
+        preview={pendingCancel ? describeCancelAction('transfer', pendingCancel, db, t) : null}
+        onConfirm={() => {
+          if (pendingCancel) {
+            cancelTransfer(pendingCancel);
+            setPendingCancel(null);
+          }
+        }}
+      />
     </div>
   );
 };

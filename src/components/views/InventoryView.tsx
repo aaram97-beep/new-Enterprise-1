@@ -4,6 +4,8 @@ import { fmt } from '../../utils/formatters';
 import { resolveItemTracking } from '../../utils/tracking';
 import { computeItemCostProfitRows } from '../../utils/landedCost';
 import { Plus, SlidersHorizontal, Layers, Edit2, Trash2 } from 'lucide-react';
+import { ConfirmDialog } from '../common/ConfirmDialog';
+import { describeDeleteImpact } from '../../utils/deleteImpact';
 import type { Item } from '../../types';
 
 interface InventoryViewProps {
@@ -21,6 +23,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 }) => {
   const { db, branchId, stockOf, stocksOf, deleteItem, t, canDelete, canEdit, canAdjustInventory, canViewCost, maskCost } = useIMS();
   const [search, setSearch] = useState('');
+  const [pendingDelete, setPendingDelete] = useState<Item | null>(null);
 
   const costProfitByItem = useMemo(() => {
     const map = new Map<string, ReturnType<typeof computeItemCostProfitRows>[number]>();
@@ -203,7 +206,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   {canDelete('inventory') && (
                     <button
                       type="button"
-                      onClick={() => deleteItem(i)}
+                      onClick={() => setPendingDelete(i)}
                       className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Trash2 className="w-3 h-3" />
@@ -328,7 +331,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   {canDelete('inventory') && (
                     <button
                       type="button"
-                      onClick={() => deleteItem(i)}
+                      onClick={() => setPendingDelete(i)}
                       className="text-rose-600 hover:text-rose-800 font-semibold hover:underline cursor-pointer"
                     >
                       {t('Del')}
@@ -348,6 +351,18 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           </tbody>
         </table>
       </div>
+
+      <ConfirmDialog
+        isOpen={Boolean(pendingDelete)}
+        onClose={() => setPendingDelete(null)}
+        preview={pendingDelete ? describeDeleteImpact('item', pendingDelete, db, t) : null}
+        onConfirm={() => {
+          if (pendingDelete) {
+            deleteItem(pendingDelete);
+            setPendingDelete(null);
+          }
+        }}
+      />
     </div>
   );
 };

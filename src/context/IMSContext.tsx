@@ -23,6 +23,7 @@ import type {
   Expense,
   StockAdjust,
   StockBatch,
+  DeletedRecord,
 } from '../types';
 import { seedData, emptyData } from '../data/seedData';
 import { NAVS, FEATURE_KEYS } from '../data/constants';
@@ -48,12 +49,20 @@ import {
   canEdit as checkCanEdit,
   canAdjustInventory as checkCanAdjustInventory,
   canViewReport as checkCanViewReport,
+  canRestoreDeleted as checkCanRestoreDeleted,
   canViewCost as checkCanViewCost,
   canViewCompanyWorth as checkCanViewCompanyWorth,
   maskCost as checkMaskCost,
   maskWorth as checkMaskWorth,
   hasSectionAccess,
 } from '../utils/permissions';
+import {
+  buildDeletedRecord,
+  buildHuskPayload,
+  buildInvoiceDeleteArchive,
+  canRestoreHusk,
+  type HuskRestoreOverrides,
+} from '../utils/deletedRecords';
 import {
   auth,
   createEmployeeAuthUser,
@@ -188,6 +197,7 @@ function migrateDb(rawDb: any, recomputeStocks = false): DatabaseSchema {
   if (!Array.isArray(db.moneyMoves)) db.moneyMoves = [];
   if (!Array.isArray(db.expenses)) db.expenses = [];
   if (!Array.isArray(db.stocks)) db.stocks = [];
+  if (!Array.isArray(db.deletedRecords)) db.deletedRecords = [];
   if (!Array.isArray(db.users)) db.users = [];
   if (!Array.isArray(db.branches)) db.branches = [];
 
@@ -397,13 +407,18 @@ interface IMSContextType {
   canEdit: (section: string) => boolean;
   canAdjustInventory: () => boolean;
   canViewReport: (reportId: string) => boolean;
+  canRestoreDeleted: () => boolean;
+  restoreDeletedHusk: (
+    record: DeletedRecord,
+    overrides?: HuskRestoreOverrides
+  ) => { ok: boolean; error?: string };
   canViewCost: () => boolean;
   canViewCompanyWorth: () => boolean;
   maskCost: (val: number | string | undefined | null, currency?: string) => string;
   maskWorth: (val: number | string | undefined | null, currency?: string, placeholder?: string) => string;
 }
 
-const IMSContext = createContext<IMSContextType | undefined>(undefined);
+export const IMSContext = createContext<IMSContextType | undefined>(undefined);
 
 export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [db, setDb] = useState<DatabaseSchema>(() => migrateDb(emptyData(), false));
@@ -802,6 +817,10 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   const canViewReport = useCallback(
     (reportId: string) => checkCanViewReport(sessionUser, reportId),
+    [sessionUser]
+  );
+  const canRestoreDeleted = useCallback(
+    () => checkCanRestoreDeleted(sessionUser),
     [sessionUser]
   );
   const canViewCost = useCallback(
@@ -1322,6 +1341,7 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         audit('Unauthorized delete attempt blocked', `Invoice ${inv.no}`);
         return;
       }
+      const actor = sessionRef.current?.name || sessionUser?.name || 'system';
       setDb((prev) => {
         const invDels = prev.deliveries.filter((d) => d.invoiceId === inv.id);
         const stocks = prev.stocks.map((s) => ({ ...s }));
@@ -1359,8 +1379,15 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           allocs: (p.allocs || []).filter((a) => !(a.type === 'invoice' && a.docId === inv.id)),
         }));
         const invoices = prev.invoices.filter((x) => x.id !== inv.id);
-        audit('Invoice deleted', `${inv.no} (${invDels.length} deliveries reverted)`);
-        return { ...prev, invoices, deliveries, payments, stocks };
+        const archived = buildInvoiceDeleteArchive(inv, invDels, prev, actor);
+        const deletedRecords = [...(prev.deletedRecords || []), ...archived];
+        audit(
+          'Invoice deleted',
+          prev.settings?.directSaleMode
+            ? `${inv.no} (direct sale stock reverted)`
+            : `${inv.no} (${invDels.length} deliveries reverted)`
+        );
+        return { ...prev, invoices, deliveries, payments, stocks, deletedRecords };
       });
       toastMsg('Invoice deleted');
     },
@@ -1409,6 +1436,7 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         audit('Unauthorized delete attempt blocked', `Delivery ${del.no}`);
         return;
       }
+      const actor = sessionRef.current?.name || sessionUser?.name || 'system';
       setDb((prev) => {
         const stocks = prev.stocks.map((s) => ({ ...s }));
         del.lines.forEach((l) => {
@@ -1438,8 +1466,12 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         });
         const deliveries = prev.deliveries.filter((x) => x.id !== del.id);
+        const deletedRecords = [
+          ...(prev.deletedRecords || []),
+          buildDeletedRecord('delivery', del, prev, actor),
+        ];
         audit('Delivery deleted', `${del.no}   stock restored`);
-        return { ...prev, deliveries, stocks };
+        return { ...prev, deliveries, stocks, deletedRecords };
       });
       toastMsg('Delivery deleted, stock restored');
     },
@@ -1484,7 +1516,11 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         audit('Unauthorized delete attempt blocked', `Return slip ${slip.no}`);
         return;
       }
+      const actor = sessionRef.current?.name || sessionUser?.name || 'system';
       setDb((prev) => {
+        const removedCns = prev.returnInvoices.filter(
+          (x) => x.returnSlipId === slip.id || x.id === slip.returnInvoiceId
+        );
         const returnInvoices = prev.returnInvoices.filter(
           (x) => x.returnSlipId !== slip.id && x.id !== slip.returnInvoiceId
         );
@@ -1525,6 +1561,16 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
         });
         const deliveries = prev.deliveries.filter((d) => d.returnSlipId !== slip.id);
+        const archived = [
+          buildDeletedRecord('returnSlip', slip, prev, actor),
+          ...removedCns.map((cn) =>
+            buildDeletedRecord('creditNote', cn, prev, actor, `Cascade-removed with deleted return slip ${slip.no}`)
+          ),
+          ...attachedDels.map((d) =>
+            buildDeletedRecord('delivery', d, prev, actor, `Cascade-removed with deleted return slip ${slip.no}`)
+          ),
+        ];
+        const deletedRecords = [...(prev.deletedRecords || []), ...archived];
 
         audit('Return slip deleted', slip.no);
         return {
@@ -1533,6 +1579,7 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           returnInvoices,
           deliveries,
           stocks: stocks.filter((s) => s.qty > 0.005),
+          deletedRecords,
         };
       });
       toastMsg('Return slip deleted');
@@ -1543,8 +1590,17 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Return Invoices (Credit Notes)
   const saveReturnInvoice = useCallback(
     (creditNote: ReturnInvoice) => {
+      const isExisting = db.returnInvoices.some((x) => x.id === creditNote.id);
+      if (isExisting && !checkCanEdit(sessionUser, 'returns')) {
+        toastMsg('Permission denied: You do not have permission to edit return credit notes.', 'error');
+        return;
+      }
       const slip = db.returnSlips.find((s) => s.id === creditNote.returnSlipId);
-      if (slip && returnSlipRemaining(db, slip, null, null, creditNote.id) <= 0.005) {
+      if (!slip) {
+        toastMsg(t('Return slip not found'), 'error');
+        return;
+      }
+      if (returnSlipRemaining(db, slip, null, null, creditNote.id) <= 0.005) {
         toastMsg(
           'Cannot attach credit note: all items on this return slip are already settled.',
           'error'
@@ -1559,15 +1615,28 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } else {
           returnInvoices.push(creditNote);
         }
-        const returnSlips = prev.returnSlips.map((s) =>
-          s.id === creditNote.returnSlipId ? { ...s, returnInvoiceId: creditNote.id } : s
+        const returnSlips = prev.returnSlips.map((s) => {
+          if (s.id === creditNote.returnSlipId) {
+            return { ...s, returnInvoiceId: creditNote.id };
+          }
+          if (s.returnInvoiceId === creditNote.id && s.id !== creditNote.returnSlipId) {
+            return { ...s, returnInvoiceId: null };
+          }
+          return s;
+        });
+        audit(
+          isExisting ? 'Credit note updated' : 'Credit note attached',
+          `${creditNote.no}   balance reduced by ${creditNote.total}`
         );
-        audit('Credit note attached', `${creditNote.no}   balance reduced by ${creditNote.total}`);
         return { ...prev, returnInvoices, returnSlips };
       });
-      toastMsg(`Credit note ${creditNote.no} attached   balance reduced`);
+      toastMsg(
+        isExisting
+          ? `Credit note ${creditNote.no} updated`
+          : `Credit note ${creditNote.no} attached   balance reduced`
+      );
     },
-    [db, audit, toastMsg]
+    [db, audit, toastMsg, sessionUser, t]
   );
 
   const deleteReturnInvoice = useCallback(
@@ -1577,6 +1646,7 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         audit('Unauthorized delete attempt blocked', `Credit note ${creditNote.no}`);
         return;
       }
+      const actor = sessionRef.current?.name || sessionUser?.name || 'system';
       setDb((prev) => {
         const returnInvoices = prev.returnInvoices.filter((x) => x.id !== creditNote.id);
         const remainingForSlip = returnInvoices.filter((x) => x.returnSlipId === creditNote.returnSlipId);
@@ -1585,8 +1655,12 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? { ...s, returnInvoiceId: remainingForSlip.length > 0 ? remainingForSlip[remainingForSlip.length - 1].id : null }
             : s
         );
+        const deletedRecords = [
+          ...(prev.deletedRecords || []),
+          buildDeletedRecord('creditNote', creditNote, prev, actor),
+        ];
         audit('Credit note deleted', creditNote.no);
-        return { ...prev, returnInvoices, returnSlips };
+        return { ...prev, returnInvoices, returnSlips, deletedRecords };
       });
       toastMsg('Credit note deleted');
     },
@@ -1643,6 +1717,7 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (db.arrivals.some((a) => a.intakeId === intake.id)) {
         return { ok: false, error: `Delete arrival notes of ${intake.no} first` };
       }
+      const actor = sessionRef.current?.name || sessionUser?.name || 'system';
       setDb((prev) => {
         const payments = prev.payments.map((p) => ({
           ...p,
@@ -1656,7 +1731,11 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           nextIds.forEach((id) => remainingAffectedIntakeIds.add(id));
           return { ...sr, intakeIds: nextIds };
         });
-        let nextDb: DatabaseSchema = { ...prev, intakes, payments, serviceReceipts };
+        const deletedRecords = [
+          ...(prev.deletedRecords || []),
+          buildDeletedRecord('intake', intake, prev, actor),
+        ];
+        let nextDb: DatabaseSchema = { ...prev, intakes, payments, serviceReceipts, deletedRecords };
         if (remainingAffectedIntakeIds.size > 0) {
           nextDb = recalculateLandedCostsForIntakes(
             nextDb,
@@ -1731,6 +1810,7 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!checkCanDelete(sessionUser, 'buying')) {
         return { ok: false, error: 'Permission denied: You do not have permission to delete service receipts.' };
       }
+      const actor = sessionRef.current?.name || sessionUser?.name || 'system';
       setDb((prev) => {
         const baseCur = resolveBaseCurrency(prev);
         const previousAllocatedByIntake = allocateServiceReceipt(
@@ -1743,7 +1823,11 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...p,
           allocs: (p.allocs || []).filter((a) => !(a.type === 'service' && a.docId === srv.id)),
         }));
-        let nextDb: DatabaseSchema = { ...prev, serviceReceipts, payments };
+        const deletedRecords = [
+          ...(prev.deletedRecords || []),
+          buildDeletedRecord('serviceReceipt', srv, prev, actor),
+        ];
+        let nextDb: DatabaseSchema = { ...prev, serviceReceipts, payments, deletedRecords };
         const affectedIntakeIds = Array.from(new Set((srv.intakeIds || []).filter(Boolean)));
         if (affectedIntakeIds.length > 0) {
           const prop = recalculateLandedCostsForIntakes(nextDb, affectedIntakeIds, {
@@ -1867,6 +1951,7 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         audit('Unauthorized delete attempt blocked', `Arrival ${arrival.no}`);
         return;
       }
+      const actor = sessionRef.current?.name || sessionUser?.name || 'system';
       setDb((prev) => {
         const arrivals = prev.arrivals.filter((x) => x.id !== arrival.id);
         const stocks = prev.stocks.map((s) => ({ ...s }));
@@ -1890,8 +1975,12 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             );
           if (f) f.qty = r2(f.qty - l.qty);
         });
+        const deletedRecords = [
+          ...(prev.deletedRecords || []),
+          buildDeletedRecord('arrival', arrival, prev, actor),
+        ];
         audit('Arrival deleted', `${arrival.no}   stock removed`);
-        return { ...prev, arrivals, stocks: stocks.filter((s) => s.qty > 0.005) };
+        return { ...prev, arrivals, stocks: stocks.filter((s) => s.qty > 0.005), deletedRecords };
       });
       toastMsg('Arrival deleted');
     },
@@ -1911,12 +2000,16 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? prev.payments.map((p) => (p.id === payment.id ? payment : p))
           : [...prev.payments, payment];
         audit(
-          payment.dir === 'out' ? 'Payment to provider' : 'Payment received',
+          isExisting
+            ? 'Payment updated'
+            : payment.dir === 'out'
+            ? 'Payment to provider'
+            : 'Payment received',
           `${payment.no}   ${payment.amount} (disc: ${payment.disc})`
         );
         return { ...prev, payments };
       });
-      toastMsg(`Payment ${payment.no} recorded`);
+      toastMsg(isExisting ? `Payment ${payment.no} updated` : `Payment ${payment.no} recorded`);
     },
     [db.payments, audit, toastMsg, sessionUser]
   );
@@ -1928,10 +2021,15 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         audit('Unauthorized delete attempt blocked', `Payment ${payment.no}`);
         return;
       }
+      const actor = sessionRef.current?.name || sessionUser?.name || 'system';
       setDb((prev) => {
         const payments = prev.payments.filter((x) => x.id !== payment.id);
+        const deletedRecords = [
+          ...(prev.deletedRecords || []),
+          buildDeletedRecord('payment', payment, prev, actor),
+        ];
         audit('Payment deleted', payment.no);
-        return { ...prev, payments };
+        return { ...prev, payments, deletedRecords };
       });
       toastMsg('Payment deleted');
     },
@@ -1941,27 +2039,156 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Barters
   const saveBarter = useCallback(
     (barter: Barter) => {
-      const isExisting = db.barters.some((b) => b.id === barter.id);
+      const curDb = latestDbRef.current;
+      const existingBarter = curDb.barters.find((b) => b.id === barter.id);
+      const isExisting = Boolean(existingBarter);
       if (isExisting && !checkCanEdit(sessionUser, 'barter')) {
         return { ok: false, error: 'Permission denied: You do not have permission to edit barter exchanges.' };
       }
-      const trackCheck = validateTrackingLines(db.settings, db.items, barter.recvLines, t);
+      const trackCheck = validateTrackingLines(curDb.settings, curDb.items, barter.recvLines, t);
       if (!trackCheck.ok) {
         toastMsg(trackCheck.message, 'error');
         return { ok: false, error: trackCheck.message };
       }
-      setDb((prev) => {
-        const barters = [...prev.barters, barter];
-        audit(
-          'Barter exchange',
-          `${barter.no}   gave ${barter.giveValue}, received ${barter.recvValue} (loss ${barter.loss})`
-        );
-        return { ...prev, barters };
+
+      // Compute atomic stock update (reverse old barter if editing, verify availability, FEFO deduct, add received)
+      let workingStocks = curDb.stocks.map((s) => ({ ...s }));
+      if (existingBarter) {
+        existingBarter.giveLines.forEach((l) => {
+          if (!l.itemId) return;
+          const f = workingStocks.find(
+            (s) =>
+              s.itemId === l.itemId &&
+              s.branchId === existingBarter.branchId &&
+              (s.batchNo || '') === (l.batchNo || '') &&
+              (s.expiry || '') === (l.expiry || '')
+          ) || workingStocks.find((s) => s.itemId === l.itemId && s.branchId === existingBarter.branchId);
+          if (f) f.qty = r2(f.qty + r2(l.qty));
+          else {
+            workingStocks.push({
+              id: uid(),
+              itemId: l.itemId,
+              branchId: existingBarter.branchId,
+              batchNo: l.batchNo || '',
+              expiry: l.expiry || '',
+              qty: r2(l.qty),
+              cost: r2(l.cost),
+            });
+          }
+        });
+        existingBarter.recvLines.forEach((l) => {
+          if (!l.itemId) return;
+          const f =
+            workingStocks.find(
+              (s) =>
+                s.itemId === l.itemId &&
+                s.branchId === existingBarter.branchId &&
+                (s.batchNo || '') === (l.batchNo || '') &&
+                (s.expiry || '') === (l.expiry || '')
+            ) || workingStocks.find((s) => s.itemId === l.itemId && s.branchId === existingBarter.branchId);
+          if (f) f.qty = r2(f.qty - r2(l.qty));
+        });
+        workingStocks = workingStocks.filter((s) => s.qty > 0.005);
+      }
+
+      const needByItem: Record<string, number> = {};
+      barter.giveLines.forEach((l) => {
+        if (l.itemId && r2(l.qty) > 0) {
+          needByItem[l.itemId] = r2((needByItem[l.itemId] || 0) + r2(l.qty));
+        }
       });
-      toastMsg(`Exchange ${barter.no} settled`);
+      for (const iid in needByItem) {
+        const avail = r2(
+          workingStocks
+            .filter((s) => s.itemId === iid && s.branchId === barter.branchId)
+            .reduce((a, s) => a + s.qty, 0)
+        );
+        if (avail + 0.000001 < needByItem[iid]) {
+          const it = curDb.items.find((i) => i.id === iid);
+          const msg = `Not enough stock of ${it?.name || 'item'} in branch`;
+          toastMsg(msg, 'error');
+          return { ok: false, error: msg };
+        }
+      }
+
+      // Deduct giveLines FEFO from workingStocks
+      const finalGiveLines: Barter['giveLines'] = [];
+      for (const l of barter.giveLines) {
+        if (!l.itemId || r2(l.qty) <= 0) continue;
+        let rem = r2(l.qty);
+        const batches = workingStocks
+          .filter((s) => s.itemId === l.itemId && s.branchId === barter.branchId && s.qty > 0.005)
+          .sort((a, b) => (a.expiry || '9999-12-31').localeCompare(b.expiry || '9999-12-31'));
+        for (const s of batches) {
+          if (rem <= 0.005) break;
+          const tk = Math.min(s.qty, rem);
+          s.qty = r2(s.qty - tk);
+          rem = r2(rem - tk);
+          finalGiveLines.push({
+            itemId: l.itemId,
+            qty: r2(tk),
+            price: r2(l.price ?? l.cost ?? 0),
+            cost: r2(l.cost || s.cost),
+            batchNo: s.batchNo || '',
+            expiry: s.expiry || '',
+          });
+        }
+        if (rem > 0.005) {
+          const msg = 'Stock deduction error';
+          toastMsg(msg, 'error');
+          return { ok: false, error: msg };
+        }
+      }
+
+      // Add recvLines into workingStocks
+      barter.recvLines.forEach((l) => {
+        if (!l.itemId || r2(l.qty) <= 0) return;
+        const bNo = (l.batchNo || '').trim();
+        const exp = (l.expiry || '').trim();
+        const cVal = r2(l.cost);
+        const match = workingStocks.find(
+          (s) =>
+            s.itemId === l.itemId &&
+            s.branchId === barter.branchId &&
+            (s.batchNo || '') === bNo &&
+            (s.expiry || '') === exp &&
+            Math.abs(r4(s.cost) - r4(cVal)) < 0.0001
+        );
+        if (match) {
+          match.qty = r2(match.qty + r2(l.qty));
+        } else {
+          workingStocks.push({
+            id: uid(),
+            itemId: l.itemId,
+            branchId: barter.branchId,
+            batchNo: bNo,
+            expiry: exp,
+            qty: r2(l.qty),
+            cost: cVal,
+          });
+        }
+      });
+
+      const finalBarter: Barter = {
+        ...barter,
+        giveLines: finalGiveLines,
+      };
+      const cleanedStocks = workingStocks.filter((s) => s.qty > 0.005);
+
+      setDb((prev) => {
+        const barters = isExisting
+          ? prev.barters.map((b) => (b.id === finalBarter.id ? finalBarter : b))
+          : [...prev.barters, finalBarter];
+        audit(
+          isExisting ? 'Barter updated' : 'Barter exchange',
+          `${finalBarter.no}   gave ${finalBarter.giveValue}, received ${finalBarter.recvValue} (loss ${finalBarter.loss})`
+        );
+        return { ...prev, barters, stocks: cleanedStocks };
+      });
+      toastMsg(isExisting ? `Exchange ${finalBarter.no} updated` : `Exchange ${finalBarter.no} settled`);
       return { ok: true };
     },
-    [db.barters, db.settings, db.items, t, audit, toastMsg, sessionUser]
+    [t, audit, toastMsg, sessionUser]
   );
 
   const deleteBarter = useCallback(
@@ -1971,6 +2198,7 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         audit('Unauthorized delete attempt blocked', `Barter ${barter.no}`);
         return;
       }
+      const actor = sessionRef.current?.name || sessionUser?.name || 'system';
       setDb((prev) => {
         const stocks = prev.stocks.map((s) => ({ ...s }));
         barter.giveLines.forEach((l) => {
@@ -2002,8 +2230,12 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (f) f.qty = r2(f.qty - l.qty);
         });
         const barters = prev.barters.filter((x) => x.id !== barter.id);
+        const deletedRecords = [
+          ...(prev.deletedRecords || []),
+          buildDeletedRecord('barter', barter, prev, actor),
+        ];
         audit('Barter deleted', barter.no);
-        return { ...prev, barters, stocks: stocks.filter((s) => s.qty > 0.005) };
+        return { ...prev, barters, stocks: stocks.filter((s) => s.qty > 0.005), deletedRecords };
       });
       toastMsg('Barter deleted');
     },
@@ -2022,10 +2254,13 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const checks = isExisting
           ? prev.checks.map((c) => (c.id === check.id ? check : c))
           : [...prev.checks, check];
-        audit('Check recorded', `${check.no}   ${check.checkNo}   ${check.amount}`);
+        audit(
+          isExisting ? 'Check updated' : 'Check recorded',
+          `${check.no}   ${check.checkNo}   ${check.amount}`
+        );
         return { ...prev, checks };
       });
-      toastMsg(`Check ${check.checkNo} recorded`);
+      toastMsg(isExisting ? `Check ${check.checkNo} updated` : `Check ${check.checkNo} recorded`);
     },
     [db.checks, audit, toastMsg, sessionUser]
   );
@@ -2037,10 +2272,15 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         audit('Unauthorized delete attempt blocked', `Check ${check.checkNo}`);
         return;
       }
+      const actor = sessionRef.current?.name || sessionUser?.name || 'system';
       setDb((prev) => {
         const checks = prev.checks.filter((x) => x.id !== check.id);
+        const deletedRecords = [
+          ...(prev.deletedRecords || []),
+          buildDeletedRecord('check', check, prev, actor),
+        ];
         audit('Check deleted', check.checkNo);
-        return { ...prev, checks };
+        return { ...prev, checks, deletedRecords };
       });
       toastMsg('Check deleted');
     },
@@ -2292,11 +2532,16 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         audit('Unauthorized delete attempt blocked', `Item ${item.name}`);
         return;
       }
+      const actor = sessionRef.current?.name || sessionUser?.name || 'system';
       setDb((prev) => {
         const items = prev.items.filter((x) => x.id !== item.id);
         const stocks = prev.stocks.filter((s) => s.itemId !== item.id);
+        const deletedRecords = [
+          ...(prev.deletedRecords || []),
+          buildDeletedRecord('item', item, prev, actor),
+        ];
         audit('Item deleted', item.name);
-        return { ...prev, items, stocks };
+        return { ...prev, items, stocks, deletedRecords };
       });
       toastMsg('Item deleted');
     },
@@ -2336,10 +2581,15 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         audit('Unauthorized delete attempt blocked', `Customer ${cust.name}`);
         return;
       }
+      const actor = sessionRef.current?.name || sessionUser?.name || 'system';
       setDb((prev) => {
         const customers = prev.customers.filter((x) => x.id !== cust.id);
+        const deletedRecords = [
+          ...(prev.deletedRecords || []),
+          buildDeletedRecord('customer', cust, prev, actor),
+        ];
         audit('Account deleted', cust.name);
-        return { ...prev, customers };
+        return { ...prev, customers, deletedRecords };
       });
       toastMsg('Account deleted');
     },
@@ -2470,6 +2720,7 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
       const deletedAt = Date.now();
+      const actor = sessionRef.current?.name || sessionUser?.name || 'system';
       setDb((prev) => ({
         ...prev,
         users: prev.users.map((x) =>
@@ -2477,6 +2728,10 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? { ...x, active: false, deleted: true, deletedAt }
             : x
         ),
+        deletedRecords: [
+          ...(prev.deletedRecords || []),
+          buildDeletedRecord('user', user, prev, actor),
+        ],
       }));
       audit('User deleted', user.username);
       toastMsg('User deleted and access revoked');
@@ -2528,6 +2783,15 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteBranch = useCallback(
     (branch: Branch) => {
+      if (sessionUser?.role !== 'admin') {
+        toastMsg('Permission denied: Administrator role required to delete branches.', 'error');
+        return;
+      }
+      if (latestDbRef.current.branches.length <= 1) {
+        toastMsg('Cannot delete the only remaining branch.', 'error');
+        return;
+      }
+      const actor = sessionRef.current?.name || sessionUser?.name || 'system';
       setDb((prev) => {
         const branches = prev.branches.filter((x) => x.id !== branch.id);
         const stocks = prev.stocks.filter((s) => s.branchId !== branch.id);
@@ -2537,12 +2801,16 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...u,
           branchIds: (u.branchIds || []).filter((x) => x !== branch.id),
         }));
+        const deletedRecords = [
+          ...(prev.deletedRecords || []),
+          buildDeletedRecord('branch', branch, prev, actor),
+        ];
         audit('Branch deleted', branch.name);
-        return { ...prev, branches, stocks, counters, users };
+        return { ...prev, branches, stocks, counters, users, deletedRecords };
       });
       toastMsg('Branch deleted');
     },
-    [audit, toastMsg]
+    [sessionUser, audit, toastMsg]
   );
 
   // Adjustments
@@ -2620,10 +2888,15 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (used) {
         return { ok: false, error: 'Account has movements and cannot be deleted' };
       }
+      const actor = sessionRef.current?.name || sessionUser?.name || 'system';
       setDb((prev) => {
         const accounts = prev.accounts.filter((x) => x.id !== acc.id);
+        const deletedRecords = [
+          ...(prev.deletedRecords || []),
+          buildDeletedRecord('account', acc, prev, actor),
+        ];
         audit('Account deleted', acc.name);
-        return { ...prev, accounts };
+        return { ...prev, accounts, deletedRecords };
       });
       toastMsg('Account deleted');
       return { ok: true };
@@ -2724,14 +2997,89 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
       }
+      const actor = sessionRef.current?.name || sessionUser?.name || 'system';
       setDb((prev) => {
         const expenses = prev.expenses.filter((x) => x.id !== exp.id);
+        const deletedRecords = [
+          ...(prev.deletedRecords || []),
+          buildDeletedRecord('expense', exp, prev, actor),
+        ];
         audit('Expense deleted', exp.no);
-        return { ...prev, expenses };
+        return { ...prev, expenses, deletedRecords };
       });
       toastMsg('Expense deleted');
     },
     [db.accounts, audit, toastMsg, sessionUser]
+  );
+
+  // Restore empty husk without modifying stock or financial balances
+  const restoreDeletedHusk = useCallback(
+    (record: DeletedRecord, overrides?: HuskRestoreOverrides): { ok: boolean; error?: string } => {
+      if (!checkCanRestoreDeleted(sessionUser)) {
+        const msg = 'Permission denied: You do not have permission to restore deleted records.';
+        toastMsg(msg, 'error');
+        audit('Unauthorized husk restore blocked', `${record.entityType} ${record.docNo}`);
+        return { ok: false, error: msg };
+      }
+      const check = canRestoreHusk(record, latestDbRef.current, sessionUser, overrides);
+      if (!check.ok) {
+        const msg = check.reason || 'Cannot restore husk';
+        toastMsg(msg, 'error');
+        return { ok: false, error: msg };
+      }
+      const actor = sessionRef.current?.name || sessionUser?.name || sessionUser?.username || 'system';
+      const restoredAt = Date.now();
+      setDb((prev) => {
+        const recheck = canRestoreHusk(record, prev, sessionUser, overrides);
+        if (!recheck.ok) return prev;
+        const { collection: targetCol, doc: huskDoc } = buildHuskPayload(record, prev, overrides);
+        const nextDb: DatabaseSchema = {
+          ...prev,
+          deletedRecords: (prev.deletedRecords || []).map((r) =>
+            r.id === record.id
+              ? { ...r, huskRestoredAt: restoredAt, huskRestoredBy: actor }
+              : r
+          ),
+        };
+        if (targetCol === 'users') {
+          nextDb.users = prev.users.map((u) =>
+            u.id === huskDoc.id ? (huskDoc as unknown as User) : u
+          );
+        } else if (targetCol === 'branches') {
+          const bid = String(huskDoc.id);
+          nextDb.branches = [...prev.branches, huskDoc as unknown as Branch];
+          if (!prev.counters?.[bid]) {
+            nextDb.counters = {
+              ...(prev.counters || {}),
+              [bid]: {
+                INV: 1000,
+                DEL: 1000,
+                RSL: 1000,
+                RIN: 1000,
+                INT: 1000,
+                ARR: 1000,
+                TRF: 1000,
+                DSP: 1000,
+                CHK: 1000,
+                BRT: 1000,
+                PAY: 1000,
+                MTR: 1000,
+                EXP: 1000,
+                SRV: 1000,
+              },
+            };
+          }
+        } else if (targetCol !== 'settings' && targetCol !== 'counters') {
+          const prevList = Array.isArray(prev[targetCol]) ? (prev[targetCol] as unknown[]) : [];
+          (nextDb as unknown as Record<string, unknown>)[targetCol] = [...prevList, huskDoc];
+        }
+        return nextDb;
+      });
+      audit('Deleted husk restored', `${record.entityType} ${record.docNo}`);
+      toastMsg(t('Restored empty husk without affecting stock or balances'));
+      return { ok: true };
+    },
+    [sessionUser, audit, toastMsg, t]
   );
 
   // Preserve the currently authenticated Firebase admin user on workspace-wide reset/restore
@@ -2896,6 +3244,8 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         canEdit,
         canAdjustInventory,
         canViewReport,
+        canRestoreDeleted,
+        restoreDeletedHusk,
         canViewCost,
         canViewCompanyWorth,
         maskCost,

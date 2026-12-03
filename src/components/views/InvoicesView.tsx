@@ -5,6 +5,9 @@ import { invoiceTotal, paidOfInvoice, invBalance, deliverPct } from '../../utils
 import { printDocument } from '../../utils/printService';
 import { exportCSV } from '../../utils/exportImport';
 import { Plus, Download, Printer, Edit2, Trash2, Send } from 'lucide-react';
+import { ConfirmDialog } from '../common/ConfirmDialog';
+import { describeDeleteImpact } from '../../utils/deleteImpact';
+import { isHuskRecord } from '../../utils/deletedRecords';
 import type { Invoice } from '../../types';
 
 interface InvoicesViewProps {
@@ -25,6 +28,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
   const canPaybook = canAccess('paybook');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [pendingDelete, setPendingDelete] = useState<Invoice | null>(null);
 
   const myInvoices = ((): Invoice[] => {
     if (!sessionUser || sessionUser.role === 'admin') return db.invoices;
@@ -139,6 +143,11 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-mono text-xs font-bold text-slate-900">{s.no}</span>
+                    {isHuskRecord('invoice', s) && (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold uppercase tracking-wide">
+                        {t('Husk')}
+                      </span>
+                    )}
                     <span className="text-xs text-slate-500">{fmtDate(s.date)}</span>
                   </div>
                   <div className="font-semibold text-sm text-slate-900 mt-0.5 break-words">
@@ -234,7 +243,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
                 {canDelete('invoices') && (
                   <button
                     type="button"
-                    onClick={() => deleteInvoice(s)}
+                    onClick={() => setPendingDelete(s)}
                     className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold inline-flex items-center gap-1 cursor-pointer"
                   >
                     <Trash2 className="w-3 h-3" />
@@ -275,7 +284,14 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
               return (
                 <tr key={s.id} className="hover:bg-slate-50/80 transition-colors">
                   <td className="px-3 py-2.5 font-mono text-xs font-semibold text-slate-900">
-                    {s.no}
+                    <div className="inline-flex items-center gap-1.5">
+                      <span>{s.no}</span>
+                      {isHuskRecord('invoice', s) && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-sans font-semibold uppercase tracking-wide">
+                          {t('Husk')}
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="px-3 py-2.5 text-xs text-slate-500">{fmtDate(s.date)}</td>
                   <td className="px-3 py-2.5 font-medium text-slate-800">
@@ -369,7 +385,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
                     {canDelete('invoices') && (
                       <button
                         type="button"
-                        onClick={() => deleteInvoice(s)}
+                        onClick={() => setPendingDelete(s)}
                         className="text-rose-600 hover:text-rose-800 font-semibold hover:underline cursor-pointer"
                       >
                         {t('Del')}
@@ -389,6 +405,14 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
           </tbody>
         </table>
       </div>
+
+      <ConfirmDialog
+        preview={pendingDelete ? describeDeleteImpact('invoice', pendingDelete, db, t) : null}
+        onClose={() => setPendingDelete(null)}
+        onConfirm={() => {
+          if (pendingDelete) deleteInvoice(pendingDelete);
+        }}
+      />
     </div>
   );
 };

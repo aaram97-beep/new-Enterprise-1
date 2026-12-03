@@ -94,6 +94,8 @@ export interface UserPermissions {
   report_apaging?: boolean;
   report_balance?: boolean;
   report_cashflow?: boolean;
+  report_deleted?: boolean;
+  restore_deleted?: boolean;
 
   // Sensitive Financial & Cost Protections
   view_buying_cost?: boolean;
@@ -510,6 +512,40 @@ export interface AuditLog {
   details: string;
 }
 
+export type DeletedEntityType =
+  | 'invoice'
+  | 'delivery'
+  | 'returnSlip'
+  | 'creditNote'
+  | 'intake'
+  | 'serviceReceipt'
+  | 'arrival'
+  | 'payment'
+  | 'check'
+  | 'barter'
+  | 'expense'
+  | 'item'
+  | 'customer'
+  | 'account'
+  | 'branch'
+  | 'user';
+
+export interface DeletedRecord {
+  id: string;
+  entityType: DeletedEntityType;
+  originalId: string;
+  docNo: string;
+  label: string;
+  branchId: string | null;
+  deletedAt: number;
+  deletedBy: string;
+  amount: number;
+  summary: string;
+  snapshot: Record<string, unknown>;
+  huskRestoredAt?: number | null;
+  huskRestoredBy?: string | null;
+}
+
 export interface DatabaseSchema {
   settings: Settings;
   branches: Branch[];
@@ -534,5 +570,6 @@ export interface DatabaseSchema {
   expenses: Expense[];
   stocks: StockBatch[];
   audit: AuditLog[];
+  deletedRecords: DeletedRecord[];
   counters: Record<string, Record<string, number>>;
 }

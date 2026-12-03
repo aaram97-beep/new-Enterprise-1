@@ -6,6 +6,7 @@ import {
   canEdit,
   canAdjustInventory,
   canViewReport,
+  canRestoreDeleted,
   canViewCost,
   canViewCompanyWorth,
   maskCost,
@@ -292,4 +293,58 @@ test('RBAC: isPermKeyVisible hides checkboxes for globally disabled features and
   assert.equal(isPermKeyVisible('expenses', { ...feats, expenses: false }), false);
   assert.equal(isPermKeyVisible('report_expenses', { ...feats, expenses: true, money: false }), true);
   assert.equal(isPermKeyVisible('report_expenses', { ...feats, expenses: false, money: false }), false);
+  assert.equal(isPermKeyVisible('report_deleted', { ...feats, reports: true }), true);
+  assert.equal(isPermKeyVisible('restore_deleted', { ...feats, reports: true }), true);
+  assert.equal(isPermKeyVisible('report_deleted', { ...feats, reports: false }), false);
+  assert.equal(isPermKeyVisible('restore_deleted', { ...feats, reports: false }), false);
+});
+
+test('RBAC: Deleted Records view and Restore Husk are separate opt-in sub-permissions under Reports', () => {
+  const viewOnlyUser: User = {
+    ...cashierUser,
+    perms: {
+      reports: true,
+      report_deleted: true,
+      restore_deleted: false,
+    },
+  };
+  const restoreGrantedUser: User = {
+    ...cashierUser,
+    perms: {
+      reports: true,
+      report_deleted: true,
+      restore_deleted: true,
+    },
+  };
+  const restoreWithoutViewUser: User = {
+    ...cashierUser,
+    perms: {
+      reports: true,
+      report_deleted: false,
+      restore_deleted: true,
+    },
+  };
+  const legacyReportsUser: User = {
+    ...cashierUser,
+    perms: {
+      reports: true,
+    },
+  };
+
+  assert.equal(canViewReport(adminUser, 'deleted'), true);
+  assert.equal(canRestoreDeleted(adminUser), true);
+
+  assert.equal(canViewReport(legacyReportsUser, 'deleted'), false);
+  assert.equal(canRestoreDeleted(legacyReportsUser), false);
+
+  assert.equal(canViewReport(viewOnlyUser, 'deleted'), true);
+  assert.equal(canRestoreDeleted(viewOnlyUser), false);
+
+  assert.equal(canViewReport(restoreGrantedUser, 'deleted'), true);
+  assert.equal(canRestoreDeleted(restoreGrantedUser), true);
+
+  assert.equal(canViewReport(restoreWithoutViewUser, 'deleted'), false);
+  assert.equal(canRestoreDeleted(restoreWithoutViewUser), false);
+
+  assert.equal(canRestoreDeleted(null), false);
 });

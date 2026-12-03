@@ -6,7 +6,10 @@ import { exportCSV } from '../../utils/exportImport';
 import { printDocument } from '../../utils/printService';
 import { computeExpensesReport, resolveExpenseCategories } from '../../utils/expenses';
 import { Plus, Download, ArrowRightLeft, Printer } from 'lucide-react';
-import type { Expense, MoneyAccount } from '../../types';
+import { ConfirmDialog } from '../common/ConfirmDialog';
+import { describeDeleteImpact, describeCancelAction } from '../../utils/deleteImpact';
+import { isHuskRecord } from '../../utils/deletedRecords';
+import type { Expense, MoneyAccount, MoneyMove } from '../../types';
 
 interface MoneyViewProps {
   onNewAccount: () => void;
@@ -45,6 +48,12 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
   const [expenseBranchFilter, setExpenseBranchFilter] = useState('0');
   const [expenseSearch, setExpenseSearch] = useState('');
   const [ledgerAccountFilter, setLedgerAccountFilter] = useState('');
+  const [pendingAction, setPendingAction] = useState<
+    | { type: 'deleteAccount'; doc: MoneyAccount }
+    | { type: 'deleteExpense'; doc: Expense }
+    | { type: 'cancelMove'; doc: MoneyMove }
+    | null
+  >(null);
   const today = todayStr();
 
   const branchName = (id: string | null) => (db.branches.find((b) => b.id === id) || {}).name || '—';
@@ -380,10 +389,7 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
                     {canDelete('money') && (
                       <button
                         type="button"
-                        onClick={() => {
-                          const res = deleteAccount(a);
-                          if (!res.ok && res.error) toastMsg(res.error, 'error');
-                        }}
+                        onClick={() => setPendingAction({ type: 'deleteAccount', doc: a })}
                         className="text-rose-600 hover:text-rose-800 font-semibold cursor-pointer"
                       >
                         {t('Del')}
@@ -457,7 +463,7 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
                         {canDelete('transfers') && (
                           <button
                             type="button"
-                            onClick={() => cancelMove(m)}
+                            onClick={() => setPendingAction({ type: 'cancelMove', doc: m })}
                             className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold cursor-pointer"
                           >
                             {t('Cancel')}
@@ -502,7 +508,7 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
                             {canDelete('transfers') && (
                               <button
                                 type="button"
-                                onClick={() => cancelMove(m)}
+                                onClick={() => setPendingAction({ type: 'cancelMove', doc: m })}
                                 className="text-rose-600 hover:text-rose-800 font-semibold hover:underline cursor-pointer"
                               >
                                 {t('Cancel')}
@@ -651,6 +657,11 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-mono text-xs font-bold text-slate-900">{r.no}</span>
+                        {r.rawExpense && isHuskRecord('expense', r.rawExpense) && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold uppercase tracking-wide">
+                            {t('Husk')}
+                          </span>
+                        )}
                         <span className="text-xs text-slate-500">{fmtDate(r.date)}</span>
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-700">
                           {r.branchName}
@@ -685,7 +696,7 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
                       {canDelete('expenses') && (
                         <button
                           type="button"
-                          onClick={() => deleteExpense(r.rawExpense!)}
+                          onClick={() => setPendingAction({ type: 'deleteExpense', doc: r.rawExpense! })}
                           className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold cursor-pointer"
                         >
                           {t('Del')}
@@ -719,7 +730,16 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
                 <tbody className="divide-y divide-slate-100">
                   {moneyExpenseReport.entries.map((r) => (
                     <tr key={r.key} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-2.5 font-mono text-xs font-semibold">{r.no}</td>
+                      <td className="px-4 py-2.5 font-mono text-xs font-semibold">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span>{r.no}</span>
+                          {r.rawExpense && isHuskRecord('expense', r.rawExpense) && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 font-sans text-[10px] font-semibold uppercase tracking-wide">
+                              {t('Husk')}
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className="px-3 py-2.5 text-xs text-slate-500">{fmtDate(r.date)}</td>
                       <td className="px-3 py-2.5 text-xs text-slate-700">{r.branchName}</td>
                       <td className="px-3 py-2.5 font-medium text-slate-800">{t(r.category)}</td>
@@ -749,7 +769,7 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
                             {canDelete('expenses') && (
                               <button
                                 type="button"
-                                onClick={() => deleteExpense(r.rawExpense!)}
+                                onClick={() => setPendingAction({ type: 'deleteExpense', doc: r.rawExpense! })}
                                 className="text-rose-600 hover:text-rose-800 font-semibold text-xs hover:underline cursor-pointer"
                               >
                                 {t('Del')}
@@ -893,6 +913,32 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        isOpen={Boolean(pendingAction)}
+        onClose={() => setPendingAction(null)}
+        preview={
+          pendingAction
+            ? pendingAction.type === 'deleteAccount'
+              ? describeDeleteImpact('account', pendingAction.doc, db, t)
+              : pendingAction.type === 'deleteExpense'
+              ? describeDeleteImpact('expense', pendingAction.doc, db, t)
+              : describeCancelAction('moneyMove', pendingAction.doc, db, t)
+            : null
+        }
+        onConfirm={() => {
+          if (!pendingAction) return;
+          if (pendingAction.type === 'deleteAccount') {
+            const res = deleteAccount(pendingAction.doc);
+            if (!res.ok && res.error) toastMsg(res.error, 'error');
+          } else if (pendingAction.type === 'deleteExpense') {
+            deleteExpense(pendingAction.doc);
+          } else {
+            cancelMove(pendingAction.doc);
+          }
+          setPendingAction(null);
+        }}
+      />
     </div>
   );
 };

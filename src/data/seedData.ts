@@ -59,6 +59,7 @@ export function emptyData(): DatabaseSchema {
     expenses: [],
     stocks: [],
     audit: [{ id: uid(), ts: Date.now(), user: 'Administrator', action: 'System initialized', details: 'Fresh database' }],
+    deletedRecords: [],
     counters: {
       b1: { INV: 1000, DEL: 1000, RSL: 1000, RIN: 1000, INT: 1000, SRV: 1000, ARR: 1000, TRF: 1000, DSP: 1000, CHK: 1000, BRT: 1000, PAY: 1000, MTR: 1000, EXP: 1000 },
     },
@@ -190,6 +191,7 @@ export function seedData(): DatabaseSchema {
     moneyMoves: [],
     expenses: [],
     stocks: [],
+    deletedRecords: [],
     counters: {},
     audit: [
       { id: uid(), ts: Date.now() - 180 * 86400000, user: 'Administrator', action: 'System initialized', details: 'Demo data loaded' },

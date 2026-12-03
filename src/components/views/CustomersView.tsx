@@ -14,6 +14,8 @@ import {
   resolveAllowedMoneyMoves,
 } from '../../utils/accountRoles';
 import { Plus, Download, ArrowUpRight, Edit2, Trash2 } from 'lucide-react';
+import { ConfirmDialog } from '../common/ConfirmDialog';
+import { describeDeleteImpact } from '../../utils/deleteImpact';
 import type { AccountType, AllowedMoneyMoves, Customer } from '../../types';
 
 interface CustomersViewProps {
@@ -31,6 +33,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   const canLedger = canAccess('ledger');
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | AccountType>('all');
+  const [pendingDelete, setPendingDelete] = useState<Customer | null>(null);
   const today = todayStr();
 
   const q = search.trim().toLowerCase();
@@ -246,7 +249,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                   {canDelete('customers') && (
                     <button
                       type="button"
-                      onClick={() => deleteCustomer(c)}
+                      onClick={() => setPendingDelete(c)}
                       className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Trash2 className="w-3 h-3" />
@@ -370,7 +373,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                     {canDelete('customers') && (
                       <button
                         type="button"
-                        onClick={() => deleteCustomer(c)}
+                        onClick={() => setPendingDelete(c)}
                         className="text-rose-600 hover:text-rose-800 font-semibold hover:underline cursor-pointer"
                       >
                         {t('Del')}
@@ -390,6 +393,18 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
           </tbody>
         </table>
       </div>
+
+      <ConfirmDialog
+        isOpen={Boolean(pendingDelete)}
+        onClose={() => setPendingDelete(null)}
+        preview={pendingDelete ? describeDeleteImpact('customer', pendingDelete, db, t) : null}
+        onConfirm={() => {
+          if (pendingDelete) {
+            deleteCustomer(pendingDelete);
+            setPendingDelete(null);
+          }
+        }}
+      />
     </div>
   );
 };

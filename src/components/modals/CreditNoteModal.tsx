@@ -7,6 +7,7 @@ import {
   deliveredOf,
   creditedOf,
   returnSlipRemaining,
+  returnSlipItemRemaining,
 } from '../../utils/calculations';
 import type { ReturnInvoice } from '../../types';
 import { Trash2 } from 'lucide-react';
@@ -32,8 +33,58 @@ export const CreditNoteModal: React.FC<CreditNoteModalProps> = ({
     });
   }, [creditNote, isOpen]);
 
+  const isEdit = Boolean(draft.id);
   const slip = db.returnSlips.find((s) => s.id === draft.returnSlipId);
   const cust = db.customers.find((c) => c.id === draft.customerId);
+
+  const eligibleSlips = db.returnSlips
+    .filter(
+      (s) =>
+        s.id === draft.returnSlipId ||
+        returnSlipRemaining(db, s, null, null, draft.id) > 0.005
+    )
+    .sort((a, b) => {
+      const aMatch = a.customerId === draft.customerId ? 0 : 1;
+      const bMatch = b.customerId === draft.customerId ? 0 : 1;
+      if (aMatch !== bMatch) return aMatch - bMatch;
+      return (b.date || '').localeCompare(a.date || '');
+    });
+
+  const handlePickSlip = (newSlipId: string) => {
+    const picked = db.returnSlips.find((s) => s.id === newSlipId);
+    if (!picked) {
+      setDraft((prev) => ({ ...prev, returnSlipId: '' }));
+      return;
+    }
+    const remLines = picked.lines
+      .filter((l) => l.itemId)
+      .map((l) => {
+        const rem = returnSlipItemRemaining(db, picked.id, l.itemId!, +l.qty || 0, null, draft.id);
+        return {
+          itemId: l.itemId!,
+          qty: rem,
+          price: db.items.find((i) => i.id === l.itemId)?.price || 0,
+        };
+      })
+      .filter((l) => l.qty > 0.005);
+
+    setDraft((prev) => ({
+      ...prev,
+      returnSlipId: picked.id,
+      customerId: picked.customerId,
+      branchId: picked.branchId,
+      lines:
+        remLines.length > 0
+          ? remLines
+          : picked.lines
+              .filter((l) => l.itemId)
+              .map((l) => ({
+                itemId: l.itemId!,
+                qty: 0,
+                price: db.items.find((i) => i.id === l.itemId)?.price || 0,
+              })),
+    }));
+  };
 
   const handlePriceChange = (index: number, price: number) => {
     setDraft((prev) => {
@@ -121,11 +172,39 @@ export const CreditNoteModal: React.FC<CreditNoteModalProps> = ({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={t('Credit Note')}
-      subtitle={`${t('Attaching to slip')} ${slip?.no || ''} • ${t('reduces')} ${cust?.name || ''}${t("'s receivable balance.")}`}
+      title={isEdit ? `${t('Edit Credit Note')} • ${draft.no || ''}` : t('Credit Note')}
+      subtitle={
+        slip
+          ? `${t('Attaching to slip')} ${slip.no} • ${t('reduces')} ${cust?.name || ''}${t("'s receivable balance.")}`
+          : t('Select an eligible return slip to attach this credit note.')
+      }
       maxWidth="max-w-4xl"
     >
       <div className="space-y-4">
+        {(!slip || isEdit) && (
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
+              {t('Return Slip')}
+            </label>
+            <select
+              value={draft.returnSlipId || ''}
+              onChange={(e) => handlePickSlip(e.target.value)}
+              className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs bg-white cursor-pointer"
+            >
+              <option value="">{t('Select return slip...')}</option>
+              {eligibleSlips.map((s) => {
+                const sc = db.customers.find((c) => c.id === s.customerId);
+                const rem = returnSlipRemaining(db, s, null, null, draft.id);
+                return (
+                  <option key={s.id} value={s.id}>
+                    {s.no} • {sc?.name || '—'} • {s.date} ({t('Remaining')}: {rem})
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+        )}
+
         <div className="border border-slate-200 rounded-xl overflow-hidden">
           <table className="w-full text-sm">
             <thead className="text-[11px] text-slate-500 uppercase bg-slate-50 border-b border-slate-200">
@@ -251,7 +330,7 @@ export const CreditNoteModal: React.FC<CreditNoteModalProps> = ({
             onClick={handleSave}
             className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-md shadow-emerald-500/20 cursor-pointer"
           >
-            {t('Attach & Reduce Balance')}
+            {isEdit ? t('Update Credit Note') : t('Attach & Reduce Balance')}
           </button>
         </div>
       </div>

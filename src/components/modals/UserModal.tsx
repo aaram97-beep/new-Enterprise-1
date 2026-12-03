@@ -77,13 +77,22 @@ export const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, user }) =
   };
 
   const handlePermToggle = (key: string) => {
-    setDraft((prev) => ({
-      ...prev,
-      perms: {
+    setDraft((prev) => {
+      const nextVal = !prev.perms[key];
+      const perms: UserPermissions = {
         ...prev.perms,
-        [key]: !prev.perms[key],
-      },
-    }));
+        [key]: nextVal,
+      };
+      if (key === 'restore_deleted' && nextVal) {
+        perms.report_deleted = true;
+      } else if (key === 'report_deleted' && !nextVal) {
+        perms.restore_deleted = false;
+      }
+      return {
+        ...prev,
+        perms,
+      };
+    });
   };
 
   const setGroupPerms = (items: PermItem[], enable: boolean) => {
@@ -566,11 +575,11 @@ export const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, user }) =
                               <span>{t(p.label)}</span>
                               {enabled ? (
                                 <span className="text-[10px] text-emerald-700 bg-emerald-100 px-1.5 py-0.2 rounded font-mono">
-                                  {t('VISIBLE')}
+                                  {p.k === 'restore_deleted' ? t('ALLOWED') : t('VISIBLE')}
                                 </span>
                               ) : (
                                 <span className="text-[10px] text-slate-400 bg-slate-100 px-1.5 py-0.2 rounded font-mono">
-                                  {t('HIDDEN')}
+                                  {p.k === 'restore_deleted' ? t('BLOCKED') : t('HIDDEN')}
                                 </span>
                               )}
                             </div>

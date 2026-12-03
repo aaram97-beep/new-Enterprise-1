@@ -70,6 +70,7 @@ export const ARRAY_COLLECTIONS = [
   'moneyMoves',
   'expenses',
   'audit',
+  'deletedRecords',
 ] as const;
 
 export type ArrayCollectionName = (typeof ARRAY_COLLECTIONS)[number];
@@ -122,6 +123,7 @@ export function createEmptyKnownDocIds(): KnownDocIdsMap {
     moneyMoves: new Set<string>(),
     expenses: new Set<string>(),
     audit: new Set<string>(),
+    deletedRecords: new Set<string>(),
   };
 }
 
@@ -469,6 +471,43 @@ export function sanitizeRecordForFirestore(
         action: String(cleaned.action ?? '').slice(0, 200),
         details: String(cleaned.details ?? '').slice(0, 1000),
       };
+    case 'deletedRecords': {
+      const snapObj =
+        cleaned.snapshot && typeof cleaned.snapshot === 'object' && !Array.isArray(cleaned.snapshot)
+          ? (cleaned.snapshot as Record<string, unknown>)
+          : {};
+      const entityType = String(cleaned.entityType ?? 'invoice').slice(0, 40);
+      const normalizedBranchId =
+        typeof cleaned.branchId === 'string' && cleaned.branchId.trim()
+          ? sanitizeValidId(cleaned.branchId, defaultBranchId)
+          : null;
+      const accessScope =
+        entityType === 'user' || entityType === 'branch'
+          ? '__admin__'
+          : normalizedBranchId || '__global__';
+      return {
+        id: safeId,
+        entityType,
+        originalId: sanitizeValidId(cleaned.originalId || safeId, 'orig'),
+        docNo: String(cleaned.docNo ?? '—').slice(0, 64),
+        label: String(cleaned.label ?? 'Record').slice(0, 200),
+        branchId: normalizedBranchId,
+        accessScope,
+        deletedAt: Math.trunc(Number(cleaned.deletedAt) || Date.now()),
+        deletedBy: String(cleaned.deletedBy ?? 'system').slice(0, 160),
+        amount: Number(cleaned.amount) || 0,
+        summary: String(cleaned.summary ?? '').slice(0, 500),
+        snapshot: snapObj,
+        huskRestoredAt:
+          typeof cleaned.huskRestoredAt === 'number' && Number.isFinite(cleaned.huskRestoredAt)
+            ? Math.trunc(cleaned.huskRestoredAt)
+            : null,
+        huskRestoredBy:
+          typeof cleaned.huskRestoredBy === 'string' && cleaned.huskRestoredBy.trim()
+            ? cleaned.huskRestoredBy.trim().slice(0, 160)
+            : null,
+      };
+    }
     default:
       return cleaned;
   }
@@ -478,6 +517,7 @@ function stripFirestoreMeta(raw: DocumentData): Record<string, unknown> {
   const copy: Record<string, unknown> = { ...raw };
   delete copy.createdAt;
   delete copy.updatedAt;
+  delete copy.accessScope;
   delete copy.pass;
   delete copy.password;
   delete copy.passwordHash;
@@ -592,7 +632,7 @@ export function computeFirestoreDiffOps(params: {
       }
     }
 
-    if (!isAppendOnly) {
+    if (!isAppendOnly && col !== 'deletedRecords') {
       for (const docId of prevMap.keys()) {
         if (!nextMap.has(docId) && knownSet.has(docId)) {
           ops.push({
@@ -845,6 +885,38 @@ async function fetchTransfers(
   }
 }
 
+async function fetchDeletedRecords(
+  allowed: boolean,
+  isAdmin: boolean,
+  branchIds: string[],
+  knownDocIds: KnownDocIdsMap
+) {
+  if (!allowed) return [];
+  try {
+    if (isAdmin) {
+      const snap = await getDocs(collection(firestoreDb, 'deletedRecords'));
+      return collectDocsFromSnapshot(snap, knownDocIds.deletedRecords);
+    }
+    const queries = [
+      getDocs(query(collection(firestoreDb, 'deletedRecords'), where('accessScope', '==', '__global__'))),
+      ...branchIds.map((bid) =>
+        getDocs(query(collection(firestoreDb, 'deletedRecords'), where('accessScope', '==', bid)))
+      ),
+    ];
+    const snaps = await Promise.all(queries);
+    const byId = new Map<string, unknown>();
+    snaps.forEach((snap) => {
+      snap.forEach((docSnap) => {
+        knownDocIds.deletedRecords.add(docSnap.id);
+        byId.set(docSnap.id, { ...stripFirestoreMeta(docSnap.data()), id: docSnap.id });
+      });
+    });
+    return Array.from(byId.values());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'deletedRecords');
+  }
+}
+
 export async function loadCompanyDataForUser(
   fbUser: FirebaseUser
 ): Promise<LoadCompanyDataResult> {
@@ -920,6 +992,8 @@ export async function loadCompanyDataForUser(
   const hasAnyPerm = (...keys: string[]) => isAdmin || keys.some((k) => Boolean(perms[k]));
   const canAudit =
     isAdmin || (Boolean(perms.reports) && (!('report_audit' in perms) || Boolean(perms.report_audit)));
+  const canDeletedArchive =
+    isAdmin || (Boolean(perms.reports) && Boolean(perms.report_deleted));
 
   // Parallel efficient Firestore reads (single query pass, scoped to role + branchIds)
   let settingsSnap;
@@ -957,6 +1031,7 @@ export async function loadCompanyDataForUser(
     moneyMoves,
     expenses,
     audit,
+    deletedRecords,
   ] = await Promise.all([
     fetchGlobalCollection('branches', true, knownDocIds),
     isAdmin
@@ -1007,6 +1082,7 @@ export async function loadCompanyDataForUser(
     fetchGlobalCollection('moneyMoves', hasAnyPerm('ledger', 'reports'), knownDocIds),
     fetchGlobalCollection('expenses', hasAnyPerm('ledger', 'expenses', 'reports'), knownDocIds),
     fetchGlobalCollection('audit', canAudit, knownDocIds),
+    fetchDeletedRecords(canDeletedArchive, isAdmin, branchIds, knownDocIds),
   ]);
 
   const baseEmpty = emptyData();
@@ -1047,6 +1123,7 @@ export async function loadCompanyDataForUser(
     expenses,
     stocks,
     audit,
+    deletedRecords,
     counters,
   } as DatabaseSchema;
 

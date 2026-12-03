@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useIMS } from '../../context/IMSContext';
-import { fmt, fmtDate, r2 } from '../../utils/formatters';
+import { fmtDate, r2 } from '../../utils/formatters';
 import { exportCSV } from '../../utils/exportImport';
 import { Plus, Download, Check, X } from 'lucide-react';
+import { ConfirmDialog } from '../common/ConfirmDialog';
+import { describeCancelAction } from '../../utils/deleteImpact';
 import type { Disposal } from '../../types';
 
 interface DisposalsViewProps {
@@ -10,7 +12,8 @@ interface DisposalsViewProps {
 }
 
 export const DisposalsView: React.FC<DisposalsViewProps> = ({ onNewDisposal }) => {
-  const { db, approveDisposal, rejectDisposal, sessionUser, t, canDelete, canEdit, canViewCost, maskCost } = useIMS();
+  const { db, approveDisposal, rejectDisposal, sessionUser, t, canEdit, maskCost } = useIMS();
+  const [pendingReject, setPendingReject] = useState<Disposal | null>(null);
 
   const branchName = (id: string) => (db.branches.find((b) => b.id === id) || {}).name || '—';
   const itemName = (id: string | null) => (db.items.find((i) => i.id === id) || {}).name || '—';
@@ -111,7 +114,7 @@ export const DisposalsView: React.FC<DisposalsViewProps> = ({ onNewDisposal }) =
                   </button>
                   <button
                     type="button"
-                    onClick={() => rejectDisposal(d)}
+                    onClick={() => setPendingReject(d)}
                     className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold inline-flex items-center gap-1 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -185,7 +188,7 @@ export const DisposalsView: React.FC<DisposalsViewProps> = ({ onNewDisposal }) =
                         </button>
                         <button
                           type="button"
-                          onClick={() => rejectDisposal(d)}
+                          onClick={() => setPendingReject(d)}
                           className="text-rose-600 hover:text-rose-800 font-semibold hover:underline inline-flex items-center gap-0.5 cursor-pointer"
                         >
                           <X className="w-3.5 h-3.5" />
@@ -209,6 +212,18 @@ export const DisposalsView: React.FC<DisposalsViewProps> = ({ onNewDisposal }) =
           </tbody>
         </table>
       </div>
+
+      <ConfirmDialog
+        isOpen={Boolean(pendingReject)}
+        onClose={() => setPendingReject(null)}
+        preview={pendingReject ? describeCancelAction('disposal', pendingReject, db, t) : null}
+        onConfirm={() => {
+          if (pendingReject) {
+            rejectDisposal(pendingReject);
+            setPendingReject(null);
+          }
+        }}
+      />
     </div>
   );
 };

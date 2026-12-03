@@ -3,22 +3,28 @@ import { useIMS } from '../../context/IMSContext';
 import { fmt, fmtDate } from '../../utils/formatters';
 import { exportCSV } from '../../utils/exportImport';
 import { fmtWithCurrency } from '../../utils/currency';
-import { Plus, Download, ArrowUpRight, Trash2 } from 'lucide-react';
+import { Plus, Download, ArrowUpRight, Edit2, Trash2 } from 'lucide-react';
+import { ConfirmDialog } from '../common/ConfirmDialog';
+import { describeDeleteImpact } from '../../utils/deleteImpact';
+import { isHuskRecord } from '../../utils/deletedRecords';
 import type { Payment } from '../../types';
 
 interface PaymentBookViewProps {
   onNewPayment: () => void;
+  onEditPayment: (payment: Payment) => void;
   onOpenLedger: (customerId: string) => void;
 }
 
 export const PaymentBookView: React.FC<PaymentBookViewProps> = ({
   onNewPayment,
+  onEditPayment,
   onOpenLedger,
 }) => {
-  const { db, deletePayment, t, canDelete, canAccess } = useIMS();
+  const { db, deletePayment, t, canDelete, canEdit, canAccess } = useIMS();
   const canLedger = canAccess('ledger');
   const [query, setQuery] = useState('');
   const [direction, setDirection] = useState<'all' | 'in' | 'out'>('all');
+  const [pendingDelete, setPendingDelete] = useState<Payment | null>(null);
 
   const customerName = (id: string) => (db.customers.find((c) => c.id === id) || {}).name || '—';
   const accountName = (id?: string | null) =>
@@ -148,6 +154,11 @@ export const PaymentBookView: React.FC<PaymentBookViewProps> = ({
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-mono text-xs font-bold text-slate-900">{p.no}</span>
+                    {isHuskRecord('payment', p) && (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold uppercase tracking-wide">
+                        {t('Husk')}
+                      </span>
+                    )}
                     <span className="text-xs text-slate-500">{fmtDate(p.date)}</span>
                     <span className="text-xs text-slate-500 capitalize">· {p.method}</span>
                   </div>
@@ -191,7 +202,7 @@ export const PaymentBookView: React.FC<PaymentBookViewProps> = ({
                 </div>
               )}
 
-              {(canLedger || canDelete('payments')) && (
+              {(canLedger || canEdit('payments') || canDelete('payments')) && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100 text-xs">
                   {canLedger && (
                     <button
@@ -203,10 +214,20 @@ export const PaymentBookView: React.FC<PaymentBookViewProps> = ({
                       <ArrowUpRight className="w-3 h-3" />
                     </button>
                   )}
+                  {canEdit('payments') && (
+                    <button
+                      type="button"
+                      onClick={() => onEditPayment(p)}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Edit2 className="w-3 h-3" />
+                      {t('Edit')}
+                    </button>
+                  )}
                   {canDelete('payments') && (
                     <button
                       type="button"
-                      onClick={() => deletePayment(p)}
+                      onClick={() => setPendingDelete(p)}
                       className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Trash2 className="w-3 h-3" />
@@ -249,7 +270,14 @@ export const PaymentBookView: React.FC<PaymentBookViewProps> = ({
               return (
                 <tr key={p.id} className="hover:bg-slate-50/80 transition-colors">
                   <td className="px-3 py-2.5 font-mono text-xs font-semibold text-slate-900">
-                    {p.no}
+                    <div className="inline-flex items-center gap-1.5">
+                      <span>{p.no}</span>
+                      {isHuskRecord('payment', p) && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-sans font-semibold uppercase tracking-wide">
+                          {t('Husk')}
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="px-3 py-2.5 text-xs text-slate-500">{fmtDate(p.date)}</td>
                   <td className="px-3 py-2.5 font-medium text-slate-800">
@@ -307,10 +335,20 @@ export const PaymentBookView: React.FC<PaymentBookViewProps> = ({
                         <ArrowUpRight className="w-3 h-3" />
                       </button>
                     )}
+                    {canEdit('payments') && (
+                      <button
+                        type="button"
+                        onClick={() => onEditPayment(p)}
+                        className="text-slate-600 hover:text-slate-800 font-semibold hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                      >
+                        <Edit2 className="w-3 h-3" />
+                        {t('Edit')}
+                      </button>
+                    )}
                     {canDelete('payments') && (
                       <button
                         type="button"
-                        onClick={() => deletePayment(p)}
+                        onClick={() => setPendingDelete(p)}
                         className="text-rose-600 hover:text-rose-800 font-semibold hover:underline cursor-pointer"
                       >
                         {t('Del')}
@@ -330,6 +368,14 @@ export const PaymentBookView: React.FC<PaymentBookViewProps> = ({
           </tbody>
         </table>
       </div>
+
+      <ConfirmDialog
+        preview={pendingDelete ? describeDeleteImpact('payment', pendingDelete, db, t) : null}
+        onClose={() => setPendingDelete(null)}
+        onConfirm={() => {
+          if (pendingDelete) deletePayment(pendingDelete);
+        }}
+      />
     </div>
   );
 };

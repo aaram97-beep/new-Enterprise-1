@@ -1,17 +1,22 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useIMS } from '../../context/IMSContext';
 import { fmt, fmtDate } from '../../utils/formatters';
 import { printDocument } from '../../utils/printService';
 import { exportCSV } from '../../utils/exportImport';
-import { Plus, Download, Printer, Trash2 } from 'lucide-react';
+import { Plus, Download, Printer, Edit2, Trash2 } from 'lucide-react';
+import { ConfirmDialog } from '../common/ConfirmDialog';
+import { describeDeleteImpact } from '../../utils/deleteImpact';
+import { isHuskRecord } from '../../utils/deletedRecords';
 import type { Barter } from '../../types';
 
 interface BarterViewProps {
   onNewBarter: () => void;
+  onEditBarter: (barter: Barter) => void;
 }
 
-export const BarterView: React.FC<BarterViewProps> = ({ onNewBarter }) => {
+export const BarterView: React.FC<BarterViewProps> = ({ onNewBarter, onEditBarter }) => {
   const { db, deleteBarter, sessionUser, t, canDelete, canEdit, canViewCost, maskCost } = useIMS();
+  const [pendingDelete, setPendingDelete] = useState<Barter | null>(null);
 
   const customerName = (id: string) => (db.customers.find((c) => c.id === id) || {}).name || '—';
   const itemName = (id: string | null) => (db.items.find((i) => i.id === id) || {}).name || '—';
@@ -81,6 +86,11 @@ export const BarterView: React.FC<BarterViewProps> = ({ onNewBarter }) => {
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-mono text-xs font-bold text-slate-900">{b.no}</span>
+                  {isHuskRecord('barter', b) && (
+                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold uppercase tracking-wide">
+                      {t('Husk')}
+                    </span>
+                  )}
                   <span className="text-xs text-slate-500">{fmtDate(b.date)}</span>
                 </div>
                 <div className="font-semibold text-sm text-slate-900 mt-0.5">
@@ -123,10 +133,20 @@ export const BarterView: React.FC<BarterViewProps> = ({ onNewBarter }) => {
                 <Printer className="w-3 h-3" />
                 {t('Print')}
               </button>
+              {canEdit('barter') && (
+                <button
+                  type="button"
+                  onClick={() => onEditBarter(b)}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Edit2 className="w-3 h-3" />
+                  {t('Edit')}
+                </button>
+              )}
               {canDelete('barter') && (
                 <button
                   type="button"
-                  onClick={() => deleteBarter(b)}
+                  onClick={() => setPendingDelete(b)}
                   className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Trash2 className="w-3 h-3" />
@@ -158,7 +178,16 @@ export const BarterView: React.FC<BarterViewProps> = ({ onNewBarter }) => {
           <tbody className="divide-y divide-slate-100">
             {myBarters.map((b) => (
               <tr key={b.id} className="hover:bg-slate-50/80 transition-colors">
-                <td className="px-3 py-2.5 font-mono text-xs font-semibold text-slate-900">{b.no}</td>
+                <td className="px-3 py-2.5 font-mono text-xs font-semibold text-slate-900">
+                  <div className="inline-flex items-center gap-1.5">
+                    <span>{b.no}</span>
+                    {isHuskRecord('barter', b) && (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-sans font-semibold uppercase tracking-wide">
+                        {t('Husk')}
+                      </span>
+                    )}
+                  </div>
+                </td>
                 <td className="px-3 py-2.5 text-xs text-slate-500">{fmtDate(b.date)}</td>
                 <td className="px-3 py-2.5 font-medium text-slate-800">
                   {customerName(b.partnerId)}
@@ -187,10 +216,20 @@ export const BarterView: React.FC<BarterViewProps> = ({ onNewBarter }) => {
                     <Printer className="w-3 h-3" />
                     {t('Print')}
                   </button>
+                  {canEdit('barter') && (
+                    <button
+                      type="button"
+                      onClick={() => onEditBarter(b)}
+                      className="text-slate-600 hover:text-slate-800 font-semibold hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                    >
+                      <Edit2 className="w-3 h-3" />
+                      {t('Edit')}
+                    </button>
+                  )}
                   {canDelete('barter') && (
                     <button
                       type="button"
-                      onClick={() => deleteBarter(b)}
+                      onClick={() => setPendingDelete(b)}
                       className="text-rose-600 hover:text-rose-800 font-semibold hover:underline cursor-pointer"
                     >
                       {t('Del')}
@@ -209,6 +248,14 @@ export const BarterView: React.FC<BarterViewProps> = ({ onNewBarter }) => {
           </tbody>
         </table>
       </div>
+
+      <ConfirmDialog
+        preview={pendingDelete ? describeDeleteImpact('barter', pendingDelete, db, t) : null}
+        onClose={() => setPendingDelete(null)}
+        onConfirm={() => {
+          if (pendingDelete) deleteBarter(pendingDelete);
+        }}
+      />
     </div>
   );
 };

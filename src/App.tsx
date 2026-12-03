@@ -93,6 +93,7 @@ import type {
   Branch,
   MoneyAccount,
   Expense,
+  Payment,
 } from './types';
 import {
   invBalance,
@@ -102,7 +103,7 @@ import {
 } from './utils/calculations';
 import { canMakePayment, canReceivePayment } from './utils/accountRoles';
 
-function MainApp() {
+export function MainApp() {
   const {
     session,
     sessionUser,
@@ -157,6 +158,7 @@ function MainApp() {
   const [editingArrival, setEditingArrival] = useState<Arrival | null>(null);
 
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [editingPayment, setEditingPayment] = useState<Payment | null>(null);
   const [paymentModalConfig, setPaymentModalConfig] = useState<{
     customerId: string | null;
     dir: 'in' | 'out';
@@ -259,6 +261,7 @@ function MainApp() {
       setServiceReceiptModalOpen(false);
       setArrivalModalOpen(false);
       setPaymentModalOpen(false);
+      setEditingPayment(null);
       setMoneyMoveModalOpen(false);
       setExpenseModalOpen(false);
       setEditingExpense(null);
@@ -294,6 +297,7 @@ function MainApp() {
       toastMsg(t('This account is not allowed to receive payments'), 'error');
       return;
     }
+    setEditingPayment(null);
     setPaymentModalConfig({
       customerId: cust.id,
       dir: 'in',
@@ -315,6 +319,7 @@ function MainApp() {
       toastMsg(t('This account is not allowed to receive payments'), 'error');
       return;
     }
+    setEditingPayment(null);
     setPaymentModalConfig({
       customerId: inv.customerId,
       dir: 'in',
@@ -332,6 +337,7 @@ function MainApp() {
       toastMsg(t('This account is not allowed to make payments'), 'error');
       return;
     }
+    setEditingPayment(null);
     setPaymentModalConfig({
       customerId: intake.providerId,
       dir: 'out',
@@ -349,6 +355,7 @@ function MainApp() {
       toastMsg(t('This account is not allowed to make payments'), 'error');
       return;
     }
+    setEditingPayment(null);
     setPaymentModalConfig({
       customerId: srv.providerId,
       dir: 'out',
@@ -492,6 +499,10 @@ function MainApp() {
                 setReturnModalOpen(true);
               }}
               onAttachCreditNote={openAttachCreditNote}
+              onEditCreditNote={(cn) => {
+                setEditingCreditNote(cn);
+                setCreditNoteModalOpen(true);
+              }}
               onNewDeliveryForReturnSlip={openDeliveryForReturnSlip}
             />
           )}
@@ -535,11 +546,23 @@ function MainApp() {
           {view === 'paybook' && (
             <PaymentBookView
               onNewPayment={() => {
+                setEditingPayment(null);
                 setPaymentModalConfig({
                   customerId: null,
                   dir: 'in',
                   amount: 0,
                   note: '',
+                  locked: false,
+                });
+                setPaymentModalOpen(true);
+              }}
+              onEditPayment={(pay) => {
+                setEditingPayment(pay);
+                setPaymentModalConfig({
+                  customerId: pay.customerId,
+                  dir: pay.dir === 'out' ? 'out' : 'in',
+                  amount: pay.amount,
+                  note: pay.note || '',
                   locked: false,
                 });
                 setPaymentModalOpen(true);
@@ -586,12 +609,20 @@ function MainApp() {
                 setEditingBarter(blankBarter());
                 setBarterModalOpen(true);
               }}
+              onEditBarter={(b) => {
+                setEditingBarter(b);
+                setBarterModalOpen(true);
+              }}
             />
           )}
           {view === 'checks' && (
             <ChecksView
               onNewCheck={() => {
                 setEditingCheck(blankCheck());
+                setCheckModalOpen(true);
+              }}
+              onEditCheck={(chk) => {
+                setEditingCheck(chk);
                 setCheckModalOpen(true);
               }}
               onOpenPayout={(chk) => {
@@ -730,7 +761,11 @@ function MainApp() {
       />
       <PaymentModal
         isOpen={paymentModalOpen}
-        onClose={() => setPaymentModalOpen(false)}
+        onClose={() => {
+          setPaymentModalOpen(false);
+          setEditingPayment(null);
+        }}
+        payment={editingPayment}
         initialCustomer={paymentModalConfig.customerId}
         initialDirection={paymentModalConfig.dir}
         initialAmount={paymentModalConfig.amount}

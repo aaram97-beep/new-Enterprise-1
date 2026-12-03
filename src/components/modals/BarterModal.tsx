@@ -19,7 +19,9 @@ interface BarterModalProps {
 }
 
 export const BarterModal: React.FC<BarterModalProps> = ({ isOpen, onClose, barter }) => {
-  const { db, branchId, saveBarter, nextNo, takeFEFO, addStock, stockOf, toastMsg, t } = useIMS();
+  const { db, branchId, saveBarter, nextNo, stockOf, toastMsg, t } = useIMS();
+  const isEdit = Boolean(barter.id);
+  const workingBranchId = barter.branchId || branchId;
   const [partnerId, setPartnerId] = useState<string>('');
   const [date, setDate] = useState<string>(todayStr());
   const [note, setNote] = useState<string>('');
@@ -102,31 +104,46 @@ export const BarterModal: React.FC<BarterModalProps> = ({ isOpen, onClose, barte
 
   const handleSave = () => {
     if (!partnerId) {
-      toastMsg('Choose a partner first', 'error');
+      toastMsg(t('Choose a partner first'), 'error');
       return;
     }
     const give = giveLines.filter((l) => l.itemId && r2(l.qty) > 0);
     const recv = recvLines.filter((l) => l.itemId && r2(l.qty) > 0);
     if (!give.length || !recv.length) {
-      toastMsg('Both sides need at least one line', 'error');
+      toastMsg(t('Both sides need at least one line'), 'error');
       return;
     }
 
-    // Check available stock in branch
+    // Check available stock in branch (accounting for old lines when editing)
+    const oldGiveByItem: Record<string, number> = {};
+    const oldRecvByItem: Record<string, number> = {};
+    if (isEdit && barter.branchId === workingBranchId) {
+      (barter.giveLines || []).forEach((l) => {
+        if (l.itemId) oldGiveByItem[l.itemId] = r2((oldGiveByItem[l.itemId] || 0) + r2(l.qty));
+      });
+      (barter.recvLines || []).forEach((l) => {
+        if (l.itemId) oldRecvByItem[l.itemId] = r2((oldRecvByItem[l.itemId] || 0) + r2(l.qty));
+      });
+    }
+
     const needByItem: Record<string, number> = {};
     give.forEach((l) => {
       if (l.itemId) needByItem[l.itemId] = r2((needByItem[l.itemId] || 0) + r2(l.qty));
     });
 
     for (const iid in needByItem) {
-      if (stockOf(iid, branchId) + 0.000001 < needByItem[iid]) {
+      const effectiveAvail = Math.max(
+        0,
+        r2(stockOf(iid, workingBranchId) + (oldGiveByItem[iid] || 0) - (oldRecvByItem[iid] || 0))
+      );
+      if (effectiveAvail + 0.000001 < needByItem[iid]) {
         const it = db.items.find((i) => i.id === iid);
         toastMsg(`Not enough stock of ${it?.name || 'item'} in branch`, 'error');
         return;
       }
     }
 
-    // Validate required lot/expiry on received lines before deducting any stock
+    // Validate required lot/expiry on received lines before saving
     const recvTrackCheck = validateTrackingLines(db.settings, db.items, recv, t);
     if (!recvTrackCheck.ok) {
       setSubmitted(true);
@@ -134,27 +151,13 @@ export const BarterModal: React.FC<BarterModalProps> = ({ isOpen, onClose, barte
       return;
     }
 
-    // Deduct given lines via FEFO
-    const finalGiveLines: BarterGiveLine[] = [];
-    for (const l of give) {
-      const res = takeFEFO(l.itemId!, branchId, r2(l.qty));
-      if (!res.ok) {
-        toastMsg(res.msg || 'Stock deduction error', 'error');
-        return;
-      }
-      (res.taken || []).forEach((t) => {
-        finalGiveLines.push({
-          itemId: l.itemId,
-          qty: t.qty,
-          price: r2(l.price ?? l.cost ?? 0),
-          cost: r2(l.cost),
-          batchNo: t.batchNo,
-          expiry: t.expiry,
-        });
-      });
-    }
+    const finalGiveLines: BarterGiveLine[] = give.map((l) => ({
+      itemId: l.itemId,
+      qty: r2(l.qty),
+      price: r2(l.price ?? l.cost ?? 0),
+      cost: r2(l.cost),
+    }));
 
-    // Add received lines into stock (only retain lot/expiry when item tracks them)
     const finalRecvLines: BarterRecvLine[] = recv.map((l) => {
       const it = db.items.find((i) => i.id === l.itemId);
       const eff = resolveItemTracking(db.settings, it);
@@ -168,16 +171,12 @@ export const BarterModal: React.FC<BarterModalProps> = ({ isOpen, onClose, barte
       };
     });
 
-    finalRecvLines.forEach((l) => {
-      if (l.itemId) addStock(l.itemId, branchId, l.batchNo, l.expiry || '', l.qty, l.cost);
-    });
-
     const rec: Barter = {
-      id: uid(),
-      no: nextNo(branchId, 'BRT'),
+      id: barter.id || uid(),
+      no: barter.no || nextNo(workingBranchId, 'BRT'),
       date: date || todayStr(),
       partnerId,
-      branchId,
+      branchId: workingBranchId,
       note: note.trim(),
       giveLines: finalGiveLines,
       recvLines: finalRecvLines,
@@ -196,7 +195,7 @@ export const BarterModal: React.FC<BarterModalProps> = ({ isOpen, onClose, barte
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={t('Barter / Item Exchange')}
+      title={isEdit ? `${t('Edit Barter')} • ${barter.no}` : t('Barter / Item Exchange')}
       subtitle={t('Values at selling price (editable per line). Loss (what we give worth more than we receive) becomes a write-off. Customer balance untouched.')}
       maxWidth="max-w-7xl"
     >
@@ -528,7 +527,7 @@ export const BarterModal: React.FC<BarterModalProps> = ({ isOpen, onClose, barte
             onClick={handleSave}
             className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-md shadow-blue-500/20 cursor-pointer"
           >
-            {t('Settle Exchange')}
+            {isEdit ? t('Update Exchange') : t('Settle Exchange')}
           </button>
         </div>
       </div>
