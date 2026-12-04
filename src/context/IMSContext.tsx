@@ -63,6 +63,7 @@ import {
   canRestoreHusk,
   type HuskRestoreOverrides,
 } from '../utils/deletedRecords';
+import { buildOperationalResetDb } from '../utils/resetData';
 import {
   auth,
   createEmployeeAuthUser,
@@ -402,6 +403,7 @@ interface IMSContextType {
   deleteExpense: (expense: Expense) => void;
   loadDemoData: () => void;
   eraseAllData: () => void;
+  resetOperationalData: () => void;
   restoreDatabase: (newDb: DatabaseSchema) => void;
   canDelete: (section: string) => boolean;
   canEdit: (section: string) => boolean;
@@ -3133,6 +3135,23 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     toastMsg('All data erased');
   }, [sessionUser, session, buildPreservedAdminUser, toastMsg]);
 
+  const resetOperationalData = useCallback(() => {
+    if (sessionUser?.role !== 'admin') {
+      toastMsg(t('Only administrators can reset workspace data.'), 'error');
+      return;
+    }
+    const prev = latestDbRef.current;
+    const nextDb = buildOperationalResetDb(prev, {
+      actorName: session?.name || sessionUser?.name || 'Administrator',
+      fallbackAdminUser: buildPreservedAdminUser(prev.branches),
+    });
+    if (branchId !== 'all' && !nextDb.branches.some((b) => b.id === branchId)) {
+      setBranchId(nextDb.branches[0]?.id || 'b1');
+    }
+    setDb(nextDb);
+    toastMsg(t('Operational data reset'));
+  }, [sessionUser, session, branchId, buildPreservedAdminUser, toastMsg, t]);
+
   const restoreDatabase = useCallback(
     (newDb: DatabaseSchema) => {
       if (sessionUser?.role !== 'admin') {
@@ -3239,6 +3258,7 @@ export const IMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deleteExpense,
         loadDemoData,
         eraseAllData,
+        resetOperationalData,
         restoreDatabase,
         canDelete,
         canEdit,

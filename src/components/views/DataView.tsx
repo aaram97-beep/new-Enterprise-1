@@ -32,6 +32,7 @@ export const DataView: React.FC<DataViewProps> = ({ onStartImport }) => {
     db,
     loadDemoData,
     eraseAllData,
+    resetOperationalData,
     restoreDatabase,
     sessionUser,
     canAccess,
@@ -50,7 +51,7 @@ export const DataView: React.FC<DataViewProps> = ({ onStartImport }) => {
     if (k.id === 'customers') return canCust;
     return true;
   });
-  const [confirmAction, setConfirmAction] = useState<'erase' | 'demo' | null>(null);
+  const [confirmAction, setConfirmAction] = useState<'erase' | 'demo' | 'operational' | null>(null);
   const restoreInputRef = useRef<HTMLInputElement>(null);
 
   const customerName = (id: string) => (db.customers.find((c) => c.id === id) || {}).name || '—';
@@ -323,8 +324,18 @@ export const DataView: React.FC<DataViewProps> = ({ onStartImport }) => {
               )}
               <button
                 type="button"
+                onClick={() => setConfirmAction('operational')}
+                className="bg-amber-600 hover:bg-amber-700 text-white rounded-xl py-2 px-3 font-semibold shadow-sm flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                {t('Reset Transactions & Inventory')}
+              </button>
+              <button
+                type="button"
                 onClick={() => setConfirmAction('erase')}
-                className="bg-rose-600 hover:bg-rose-700 text-white rounded-xl py-2 px-3 font-semibold shadow-sm flex items-center justify-center gap-1 cursor-pointer"
+                className={`bg-rose-600 hover:bg-rose-700 text-white rounded-xl py-2 px-3 font-semibold shadow-sm flex items-center justify-center gap-1 cursor-pointer ${
+                  sessionUser?.role === 'admin' ? 'sm:col-span-2' : ''
+                }`}
               >
                 <AlertOctagon className="w-3.5 h-3.5" />
                 {t('Erase All Data')}
@@ -338,12 +349,28 @@ export const DataView: React.FC<DataViewProps> = ({ onStartImport }) => {
       <Modal
         isOpen={confirmAction !== null}
         onClose={() => setConfirmAction(null)}
-        title={confirmAction === 'erase' ? t('Erase All Data') : t('Reset to fresh demo data')}
+        title={
+          confirmAction === 'erase'
+            ? t('Erase All Data')
+            : confirmAction === 'operational'
+              ? t('Reset Transactions & Inventory')
+              : t('Reset to fresh demo data')
+        }
         maxWidth="max-w-md"
       >
         <div className="space-y-4">
-          <div className="flex items-start gap-3 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900">
-            <AlertOctagon className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+          <div
+            className={`flex items-start gap-3 p-3.5 rounded-xl border ${
+              confirmAction === 'operational'
+                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                : 'bg-rose-50 border-rose-200 text-rose-900'
+            }`}
+          >
+            <AlertOctagon
+              className={`w-5 h-5 shrink-0 mt-0.5 ${
+                confirmAction === 'operational' ? 'text-amber-600' : 'text-rose-600'
+              }`}
+            />
             <div className="text-xs leading-relaxed">
               {confirmAction === 'erase' ? (
                 <>
@@ -353,6 +380,17 @@ export const DataView: React.FC<DataViewProps> = ({ onStartImport }) => {
                   <p className="text-slate-600">
                     {t(
                       'This will permanently delete all transactions, items, customers, and accounts. This action cannot be undone. We strongly recommend downloading a backup first.'
+                    )}
+                  </p>
+                </>
+              ) : confirmAction === 'operational' ? (
+                <>
+                  <p className="font-semibold text-amber-900 text-sm mb-1">
+                    {t('Reset Transactions & Inventory?')}
+                  </p>
+                  <p className="text-slate-700">
+                    {t(
+                      'This will permanently delete all stock quantities/batches, sales, purchases, payments, checks, transfers, barters, expenses, and archive records. Your item catalog, users, branches, accounts (customers, providers, cashboxes, banks), and all settings will stay unchanged.'
                     )}
                   </p>
                 </>
@@ -384,15 +422,29 @@ export const DataView: React.FC<DataViewProps> = ({ onStartImport }) => {
               onClick={() => {
                 if (confirmAction === 'erase') {
                   eraseAllData();
+                } else if (confirmAction === 'operational') {
+                  resetOperationalData();
                 } else if (confirmAction === 'demo') {
                   loadDemoData();
                 }
                 setConfirmAction(null);
               }}
-              className="px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-xl shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
+              className={`px-4 py-2 text-xs font-semibold text-white rounded-xl shadow-xs transition-colors cursor-pointer flex items-center gap-1.5 ${
+                confirmAction === 'operational'
+                  ? 'bg-amber-600 hover:bg-amber-700'
+                  : 'bg-rose-600 hover:bg-rose-700'
+              }`}
             >
-              <AlertOctagon className="w-3.5 h-3.5" />
-              {confirmAction === 'erase' ? t('Erase All Data') : t('Reset to fresh demo data')}
+              {confirmAction === 'operational' ? (
+                <RotateCcw className="w-3.5 h-3.5" />
+              ) : (
+                <AlertOctagon className="w-3.5 h-3.5" />
+              )}
+              {confirmAction === 'erase'
+                ? t('Erase All Data')
+                : confirmAction === 'operational'
+                  ? t('Reset Transactions & Inventory')
+                  : t('Reset to fresh demo data')}
             </button>
           </div>
         </div>

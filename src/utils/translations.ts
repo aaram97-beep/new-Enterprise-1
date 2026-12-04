@@ -1051,6 +1051,11 @@ export const AR_DICT: Record<string, string> = {
   'Create or restore a customer/supplier account before restoring this husk.': 'أنشئ أو استعد حساب عميل أو مورد قبل استعادة هذا الهيكل.',
   'Create or restore a cash/bank account before restoring this husk.': 'أنشئ أو استعد حساباً نقدياً أو بنكياً قبل استعادة هذا الهيكل.',
   'Original branch, customer/supplier, or money account was deleted. Select a replacement before restoring the husk.': 'تم حذف الفرع أو العميل/المورد أو الحساب المالي الأصلي. اختر بديلاً قبل استعادة الهيكل.',
+  'Reset Transactions & Inventory': 'تصفير المعاملات والمخزون',
+  'Reset Transactions & Inventory?': 'تصفير المعاملات والمخزون؟',
+  'This will permanently delete all stock quantities/batches, sales, purchases, payments, checks, transfers, barters, expenses, and archive records. Your item catalog, users, branches, accounts (customers, providers, cashboxes, banks), and all settings will stay unchanged.': 'سيؤدي هذا إلى حذف جميع كميات ودفعات المخزون والمبيعات والمشتريات والدفعات والشيكات والتحويلات والمقايضات والمصروفات والسجلات المحذوفة نهائياً. ستبقى أصناف المخزون وحسابات المستخدمين والفروع والحسابات (العملاء والموردين والصناديق والبنوك) وجميع الإعدادات كما هي دون تغيير.',
+  'Operational data reset': 'تم تصفير المعاملات والمخزون بنجاح',
+  'Only administrators can reset workspace data.': 'يمكن للمديرين فقط إعادة تعيين بيانات النظام.',
 };
 
 export const tx = (s: string, lang: 'en' | 'ar' = 'en'): string => {
